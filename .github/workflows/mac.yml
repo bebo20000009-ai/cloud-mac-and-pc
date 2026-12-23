@@ -70,11 +70,29 @@ jobs:
           echo "git: $(git --version 2>/dev/null || echo none)"
           echo "swift: $(swift --version 2>/dev/null | head -1 || echo none)"
 
+      - name: Free up the machine's name
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TS_API_TOKEN:-}" ]; then
+            echo "No TS_API_TOKEN secret; the node may come up as mac-desktop-1."
+            exit 0
+          fi
+          curl -sS -H "Authorization: Bearer ${TS_API_TOKEN}" \
+            "https://api.tailscale.com/api/v2/tailnet/-/devices" \
+            | python3 -c 'import sys,json;[print(d["id"]) for d in json.load(sys.stdin).get("devices",[]) if d.get("hostname")=="mac-desktop"]' \
+            | while read -r id; do
+                curl -sS -X DELETE -H "Authorization: Bearer ${TS_API_TOKEN}" "https://api.tailscale.com/api/v2/device/${id}" >/dev/null && echo "removed old node ${id}"
+              done
+          echo "Name mac-desktop is free."
+
       - name: Join the tailnet
         uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: mac-desktop
+          args: --accept-dns=false
 
       - name: Tailnet address
         run: |
