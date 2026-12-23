@@ -446,6 +446,7 @@ jobs:
             printf '{"state":"name_free","ts":%s}\n' "$(date +%s)" > "$WORK/handover/mac-desktop-old.json"
             git -C "$WORK" add handover/mac-desktop-old.json
             git -C "$WORK" commit -qm "handover: name freed" || true
+            git -C "$WORK" pull --rebase -q origin main || true
             git -C "$WORK" push -q origin HEAD:main || true
             for _ in $(seq 1 20); do
               if [ "$(state)" = "ready" ]; then echo "The next machine is serving as mac-desktop."; break; fi
