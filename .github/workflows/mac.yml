@@ -212,6 +212,34 @@ jobs:
           killall Dock 2>/dev/null || true
           killall SystemUIServer 2>/dev/null || true
           echo "Reduced transparency and motion. The display keeps the runner's own 1920x1080."
+      - name: Put his machine back the way he left it
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          set -euo pipefail
+          WORK="$HOME/cloudwork"
+          if [ ! -d "$WORK/.git" ]; then
+            if [ -z "${WORK_TOKEN:-}" ]; then
+              echo "No WORK_TOKEN and no checkout; nothing to restore."
+              exit 0
+            fi
+            git clone --quiet "https://x-access-token:${WORK_TOKEN}@github.com/bebo20000009-ai/desk-work.git" "$WORK" || {
+              echo "Nothing to restore yet."
+              exit 0
+            }
+          fi
+          for d in Desktop Documents Downloads; do
+            if [ -d "$WORK/$d" ]; then
+              mkdir -p "$HOME/$d"
+              rsync -a --exclude=.git "$WORK/$d/" "$HOME/$d/" 2>/dev/null || true
+              echo "restored $d"
+            fi
+          done
+          if [ -f "$WORK/Brewfile" ]; then
+            nohup brew bundle --file="$WORK/Brewfile" > "$HOME/brew-restore.log" 2>&1 &
+            echo "reinstalling his Homebrew apps in the background"
+          fi
+
       - name: Save his whole desktop, documents and downloads
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
@@ -232,7 +260,7 @@ jobs:
           cd "$WORK"
           git config user.email "desk@cloud-desktop.local"
           git config user.name "Cloud desktop"
-          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
+          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  brew bundle dump --force --file="$WORK/Brewfile" >/dev/null 2>&1 || true\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
           chmod +x "$HOME/autosave.sh"
           nohup "$HOME/autosave.sh" > "$HOME/autosave.log" 2>&1 &
           echo "Saving Desktop, Documents and Downloads every two minutes."
