@@ -19,7 +19,12 @@ on:
       minutes:
         description: "How long the Mac stays up, in minutes (5-350)"
         required: true
-        default: "60"
+        default: "350"
+        type: string
+      chain:
+        description: "Start the next session automatically ten minutes before this one ends"
+        required: true
+        default: "yes"
         type: string
 
 permissions:
@@ -280,10 +285,30 @@ jobs:
           echo "### Mac desktop is up" >> "$GITHUB_STEP_SUMMARY"
           echo "VNC: mac-desktop port 5900 on the tailnet (${TS_IP})" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep the session open
+      - name: Keep the session open, and hand over to the next one
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+          CHAIN: ${{ inputs.chain }}
         run: |
-          echo "Session open for ${SESSION_MINUTES} minutes. Cancel the run to end it early."
-          for _ in $(seq 1 "${SESSION_MINUTES}"); do sleep 60; done
+          set -euo pipefail
+          total="${SESSION_MINUTES}"
+          handover=$(( total - 10 ))
+          [ "$handover" -lt 1 ] && handover="$total"
+          echo "Session open for ${total} minutes. Cancel the run to end it early."
+          for _ in $(seq 1 "$handover"); do sleep 60; done
+          if [ "${CHAIN}" = "yes" ] && [ -n "${WORK_TOKEN:-}" ]; then
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${WORK_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d "{\"ref\":\"main\",\"inputs\":{\"minutes\":\"${total}\",\"chain\":\"yes\"}}" \
+              "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/mac.yml/dispatches" \
+              && echo "Next session queued; it starts as soon as this one ends." \
+              || echo "Could not queue the next session."
+          else
+            echo "Not chaining: chain is ${CHAIN}."
+          fi
+          for _ in $(seq 1 $(( total - handover ))); do sleep 60; done
           echo "Session time is up."
 
       - name: Final save
