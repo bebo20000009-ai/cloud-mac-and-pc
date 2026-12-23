@@ -154,6 +154,30 @@ jobs:
           sudo pmset -a displaysleep 0 sleep 0 disksleep 0 2>/dev/null || true
           echo "VNC is listening on port 5900."
 
+      - name: Give it a wallpaper
+        run: |
+          set -euo pipefail
+          DIR="/System/Library/Desktop Pictures"
+          echo "Available desktop pictures:"
+          ls -1 "$DIR" 2>/dev/null | head -40 || true
+          PIC=""
+          for want in "Sequoia Sunrise" "Sonoma Horizon" "Ventura Graphic" "Monterey Graphic" "Big Sur Graphic"; do
+            for ext in heic HEIC png jpg jpeg; do
+              if [ -f "$DIR/$want.$ext" ]; then PIC="$DIR/$want.$ext"; break 2; fi
+            done
+          done
+          if [ -z "$PIC" ]; then
+            PIC=$(ls -1 "$DIR"/*.heic "$DIR"/*.png "$DIR"/*.jpg 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -z "$PIC" ]; then
+            echo "No desktop picture found; leaving the desktop as it is."
+            exit 0
+          fi
+          echo "Setting the desktop picture to: $PIC"
+          osascript -e "tell application \"System Events\" to tell every desktop to set picture to \"$PIC\"" || \
+            osascript -e "tell application \"Finder\" to set desktop picture to POSIX file \"$PIC\""
+          echo "Wallpaper set to $(basename "$PIC")."
+
       - name: Prove the desktop is real and controllable
         env:
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
