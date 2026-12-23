@@ -193,21 +193,7 @@ jobs:
           defaults write com.apple.dock mineffect -string scale || true
           killall Dock 2>/dev/null || true
           killall SystemUIServer 2>/dev/null || true
-          echo "Reduced transparency and motion."
-          brew install displayplacer >/dev/null 2>&1 || true
-          DP="$(command -v displayplacer || true)"
-          if [ -n "$DP" ]; then
-            "$DP" list || true
-            DID=$("$DP" list | awk -F': ' '/Persistent screen id/{print $2; exit}' | tr -d ' ')
-            if [ -n "${DID:-}" ]; then
-              "$DP" "id:${DID} res:1280x720 hz:60 color_depth:8 scaling:off origin:(0,0) mode:1" || "$DP" "id:${DID} res:1280x720" || true
-              echo "Asked for 1280x720."
-            fi
-            "$DP" list || true
-          else
-            echo "displayplacer is not available; leaving the display size alone."
-          fi
-
+          echo "Reduced transparency and motion. The display keeps the runner's own 1920x1080."
       - name: Give him a folder that survives the session
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
