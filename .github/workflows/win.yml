@@ -24,6 +24,11 @@ on:
         required: false
         default: "bebu"
         type: string
+      logoff_console:
+        description: "yes: log off the runner's console session so his RDP login is the only one"
+        required: false
+        default: "no"
+        type: string
       force_save:
         description: "yes only for a save test: save even if this machine is not the one holding the name"
         required: false
@@ -95,6 +100,26 @@ jobs:
           Restart-Service TermService -Force
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
+
+      - name: Clear the runner's own console session out of the way
+        if: ${{ inputs.logoff_console == 'yes' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Write-Host "sessions before:"
+          quser 2>&1 | Out-String | Write-Host
+          $lines = quser 2>&1 | Out-String
+          foreach ($l in ($lines -split "`n")) {
+            if ($l -match '^\s*(\S+)\s+(console)\s+(\d+)') {
+              $user = $matches[1]; $id = $matches[3]
+              Write-Host "logging off console session $id (user $user)"
+              logoff $id 2>&1 | Out-String | Write-Host
+            }
+          }
+          Start-Sleep -Seconds 5
+          Write-Host "sessions after:"
+          quser 2>&1 | Out-String | Write-Host
+          Write-Host "the runner is a service, so the job keeps running"
 
       - name: Put his machine back the way he left it
         shell: pwsh
