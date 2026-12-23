@@ -1,0 +1,85 @@
+name: verify-vnc-windows
+
+# Same check as verify-vnc but from a Windows machine, because the macOS
+# queue can sit for a long time. Connects over the tailnet with the password
+# he will type and saves the frame it gets back.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "tailnet address of the Mac"
+        required: true
+        default: "100.126.122.49"
+        type: string
+      port:
+        description: "port"
+        required: true
+        default: "5900"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Join the tailnet as a separate client
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=proof-client-win --unattended
+          Start-Sleep -Seconds 5
+          & $ts status
+
+      - name: Install a VNC client
+        shell: pwsh
+        run: |
+          python -m pip install --quiet --disable-pip-version-check vncdotool pillow
+          python -c "import vncdotool, PIL; print('client ready')"
+
+      - name: Connect from here to the Mac over the tailnet
+        shell: pwsh
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+          TARGET: ${{ inputs.target }}
+          PORT: ${{ inputs.port }}
+        run: |
+          @'
+import os, socket
+from vncdotool import api
+from PIL import Image
+
+target = os.environ["TARGET"]; port = os.environ["PORT"]; pw = os.environ["VNC_PASSWORD"]
+s = socket.create_connection((target, int(port)), timeout=10); s.close()
+print("tcp: %s:%s accepted a connection" % (target, port))
+
+client = api.connect("%s::%s" % (target, port), password=pw)
+client.timeout = 30
+client.captureScreen(r"C:\frame.png")
+img = Image.open(r"C:\frame.png").convert("RGB")
+colors = img.getcolors(maxcolors=1 << 20)
+print("frame: %dx%d distinct_colours=%d" % (img.size[0], img.size[1], len(colors) if colors else 1000000))
+print("PASSWORD OK - a real frame came back with the password he was given")
+try:
+    bad = api.connect("%s::%s" % (target, port), password="00000000")
+    bad.timeout = 10
+    bad.captureScreen(r"C:\frame-bad.png")
+    print("WARNING: the server accepted a wrong password")
+except Exception as e:
+    print("a wrong password is refused (%s)" % type(e).__name__)
+'@ | Out-File -FilePath C:\check.py -Encoding utf8
+          python C:\check.py
+
+      - name: Keep the frame
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnc-from-windows-${{ github.run_id }}
+          path: C:\frame.png
+          if-no-files-found: warn
