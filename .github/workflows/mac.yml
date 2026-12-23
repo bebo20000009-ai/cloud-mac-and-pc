@@ -1,0 +1,219 @@
+name: mac-desktop
+
+# Starts a real macOS machine on a GitHub-hosted runner and keeps it
+# reachable on the tailnet for a few hours.
+#
+# Why Vine Server instead of Apple's own screen sharing: on the hosted
+# images Apple's service authenticates and sends frames, but the frames
+# are 100% black - its capture path does not see the console display.
+# Vine Server (OSXvnc) runs as an ordinary process inside the console
+# session, captures the same display a screenshot sees, and serves it
+# over standard VNC authentication.
+#
+# Nothing here is secret except the repository secrets TS_AUTHKEY and
+# VNC_PASSWORD. The job log never prints either.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the Mac stays up, in minutes (5-350)"
+        required: true
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-desktop
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - name: Check the session length
+        run: |
+          set -euo pipefail
+          m="${{ inputs.minutes }}"
+          case "$m" in
+            ''|*[!0-9]*) echo "minutes must be a whole number." >&2; exit 1 ;;
+          esac
+          if [ "${#m}" -gt 3 ] || [ "$m" -lt 5 ] || [ "$m" -gt 350 ]; then
+            echo "minutes must be between 5 and 350." >&2
+            exit 1
+          fi
+          echo "SESSION_MINUTES=$m" >> "$GITHUB_ENV"
+
+      - name: Join the tailnet
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TS_AUTHKEY:-}" ]; then
+            echo "The TS_AUTHKEY repository secret is not set." >&2
+            exit 1
+          fi
+          brew install tailscale
+          TS_BIN="/opt/homebrew/bin/tailscale"
+          TS_DAEMON="/opt/homebrew/bin/tailscaled"
+          [ -x "$TS_BIN" ] || TS_BIN="$(command -v tailscale)"
+          [ -x "$TS_DAEMON" ] || TS_DAEMON="$(command -v tailscaled)"
+          sudo mkdir -p /var/lib/tailscale /var/run/tailscale
+          sudo "$TS_DAEMON" \
+            --state=/var/lib/tailscale/tailscaled.state \
+            --socket=/var/run/tailscale/tailscaled.sock > /tmp/tailscaled.log 2>&1 &
+          for _ in $(seq 1 30); do
+            sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock status >/dev/null 2>&1 && break
+            sleep 1
+          done
+          sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock up \
+            --authkey="${TS_AUTHKEY}" \
+            --hostname=mac-desktop
+          for _ in $(seq 1 30); do
+            TS_IP=$(sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || true)
+            [ -n "${TS_IP:-}" ] && break
+            sleep 1
+          done
+          if [ -z "${TS_IP:-}" ]; then
+            echo "No tailnet address was assigned." >&2
+            sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock status >&2 || true
+            exit 1
+          fi
+          echo "TS_IP=$TS_IP" >> "$GITHUB_ENV"
+          echo "On the tailnet as mac-desktop (${TS_IP})."
+
+      - name: Start the VNC server in the console session
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VNC_PASSWORD:-}" ]; then
+            echo "The VNC_PASSWORD repository secret is not set." >&2
+            exit 1
+          fi
+          echo "::add-mask::${VNC_PASSWORD}"
+
+          VINE_VERSION="5.3.2"
+          VINE_DMG="$RUNNER_TEMP/VineServer-${VINE_VERSION}.dmg"
+          VINE_SHA256="9cbea2f972b235029c9d68b15004e3d401668c3a24e86d60719eed26f2cc5a71"
+          curl -fsSL --proto =https -o "$VINE_DMG" \
+            "https://github.com/stweil/OSXvnc/releases/download/V${VINE_VERSION}/VineServer-${VINE_VERSION}.dmg"
+          ACTUAL=$(shasum -a 256 "$VINE_DMG" | cut -d' ' -f1)
+          if [ "$ACTUAL" != "$VINE_SHA256" ]; then
+            echo "SHA256 mismatch for the Vine Server download." >&2
+            exit 1
+          fi
+          MOUNT=$(hdiutil attach -nobrowse -readonly "$VINE_DMG" | awk -F'\t' '/\/Volumes\//{gsub(/^ +| +$/, "", $NF); print $NF; exit}')
+          if [ -z "$MOUNT" ]; then
+            echo "Could not mount the Vine Server disk image." >&2
+            exit 1
+          fi
+          SRC=$(find "$MOUNT" -maxdepth 3 -name 'Vine Server.app' -type d | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "The disk image does not contain Vine Server.app." >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/vine-server"
+          ditto "$SRC" "$HOME/vine-server/Vine Server.app"
+          hdiutil detach "$MOUNT" -quiet || true
+          OSXVNC=$(find "$HOME/vine-server/Vine Server.app" -name 'OSXvnc-server' -type f | head -n 1)
+          STOREPASSWD=$(find "$HOME/vine-server/Vine Server.app" -name 'storepasswd' -type f | head -n 1)
+          if [ -z "$OSXVNC" ] || [ -z "$STOREPASSWD" ]; then
+            echo "Vine Server.app is missing its binaries." >&2
+            exit 1
+          fi
+          chmod +x "$OSXVNC" "$STOREPASSWD"
+          # OSXvnc-server lowercases its arguments, so the password file
+          # has to sit at an all-lowercase path.
+          "$STOREPASSWD" "$VNC_PASSWORD" "$HOME/vnc-passwd"
+          chmod 600 "$HOME/vnc-passwd"
+          nohup "$OSXVNC" -rfbport 5900 -rfbauth "$HOME/vnc-passwd" > "$RUNNER_TEMP/osxvnc.log" 2>&1 &
+          VINE_PID=$!
+          OK=""
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$VINE_PID" 2>/dev/null; then
+              echo "OSXvnc-server exited during startup:" >&2
+              cat "$RUNNER_TEMP/osxvnc.log" >&2
+              exit 1
+            fi
+            if nc -z 127.0.0.1 5900 2>/dev/null; then OK=1; break; fi
+            sleep 1
+          done
+          if [ -z "$OK" ]; then
+            echo "Nothing is listening on port 5900." >&2
+            cat "$RUNNER_TEMP/osxvnc.log" >&2
+            exit 1
+          fi
+          # Keep the virtual display awake for the whole session.
+          caffeinate -dimsu -t $(( SESSION_MINUTES * 60 + 300 )) >/dev/null 2>&1 &
+          sudo pmset -a displaysleep 0 sleep 0 disksleep 0 2>/dev/null || true
+          echo "VNC is listening on port 5900."
+
+      - name: Prove the desktop is real and controllable
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --user --break-system-packages vncdotool pillow 2>/dev/null \
+            || python3 -m pip install --quiet --user vncdotool pillow
+          screencapture -x "$RUNNER_TEMP/console.png" || true
+          cat > "$RUNNER_TEMP/probe.py" <<'PYEOF'
+          import os
+          import sys
+          from PIL import Image, ImageChops
+          from vncdotool import api
+
+          pw = os.environ["VNC_PASSWORD"]
+          client = api.connect("127.0.0.1::5900", password=pw)
+          client.timeout = 20
+          client.captureScreen("/tmp/vnc-1.png")
+          img = Image.open("/tmp/vnc-1.png").convert("RGB")
+          colors = img.getcolors(maxcolors=1 << 20)
+          distinct = len(colors) if colors else 1000000
+          brightest = max(sum(c) for _, c in colors) / 3 if colors else 0
+          print(f"frame {img.size[0]}x{img.size[1]} distinct_colours={distinct} brightest={brightest:.0f}")
+          if distinct < 50 or brightest < 8:
+              print("FAIL: the frame the server sends is (near) blank.", file=sys.stderr)
+              sys.exit(1)
+          # Drive it: move the pointer, open Spotlight, type, then compare.
+          client.mouseMove(640, 400)
+          client.keyDown("meta"); client.keyDown("space"); client.keyUp("space"); client.keyUp("meta")
+          client.pause(1.5)
+          client.keyPress("a"); client.keyPress("b"); client.keyPress("c")
+          client.pause(1.0)
+          client.captureScreen("/tmp/vnc-2.png")
+          a = Image.open("/tmp/vnc-1.png").convert("RGB")
+          b = Image.open("/tmp/vnc-2.png").convert("RGB")
+          diff = ImageChops.difference(a, b).getbbox()
+          print("input changed the screen:", bool(diff), diff)
+          if not diff:
+              print("FAIL: typing and pointer moves did not change the picture.", file=sys.stderr)
+              sys.exit(1)
+          client.keyPress("esc")
+          print("PASS: the desktop is live and responds to input.")
+          PYEOF
+          python3 "$RUNNER_TEMP/probe.py"
+          cp /tmp/vnc-1.png "$RUNNER_TEMP/vnc-1.png"
+          cp /tmp/vnc-2.png "$RUNNER_TEMP/vnc-2.png"
+          echo "### Mac desktop is up" >> "$GITHUB_STEP_SUMMARY"
+          echo "VNC: mac-desktop port 5900 on the tailnet (${TS_IP})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the session open
+        run: |
+          echo "Session open for ${SESSION_MINUTES} minutes. Cancel the run to end it early."
+          for _ in $(seq 1 "${SESSION_MINUTES}"); do sleep 60; done
+          echo "Session time is up."
+
+      - name: Save the proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-proof-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/vnc-1.png
+            ${{ runner.temp }}/vnc-2.png
+            ${{ runner.temp }}/console.png
+          if-no-files-found: warn
