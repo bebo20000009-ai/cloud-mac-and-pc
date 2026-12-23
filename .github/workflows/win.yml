@@ -1,0 +1,127 @@
+name: win-desktop
+
+# Starts a real Windows machine on a GitHub-hosted runner, turns Remote
+# Desktop on, and keeps it reachable on the tailnet for a few hours.
+#
+# The account he signs in with is a local user "desk" whose password is
+# the RDP_PASSWORD repository secret. Nothing secret is printed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the PC stays up, in minutes (5-350)"
+        required: true
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-desktop
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - name: Check the session length
+        shell: pwsh
+        run: |
+          $m = "${{ inputs.minutes }}"
+          if ($m -notmatch '^\d{1,3}$' -or [int]$m -lt 5 -or [int]$m -gt 350) {
+            throw "minutes must be a whole number between 5 and 350."
+          }
+          "SESSION_MINUTES=$m" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Turn Remote Desktop on
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if (-not $env:RDP_PASSWORD) { throw "The RDP_PASSWORD repository secret is not set." }
+          "::add-mask::$env:RDP_PASSWORD"
+
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          if (Get-LocalUser -Name 'desk' -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name 'desk' -Password $secure
+          } else {
+            New-LocalUser -Name 'desk' -Password $secure -PasswordNeverExpires -AccountNeverExpires -FullName 'Desk' | Out-Null
+          }
+          foreach ($group in @('Administrators', 'Remote Desktop Users')) {
+            $members = Get-LocalGroupMember -Group $group -ErrorAction SilentlyContinue
+            if (-not ($members.Name -match '\\desk$')) {
+              Add-LocalGroupMember -Group $group -Member 'desk' -ErrorAction SilentlyContinue
+            }
+          }
+          Restart-Service TermService -Force
+          Start-Sleep -Seconds 3
+          Get-Service TermService | Format-List Name, Status
+
+      - name: Join the tailnet
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if (-not $env:TS_AUTHKEY) { throw "The TS_AUTHKEY repository secret is not set." }
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
+          Start-Sleep -Seconds 5
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=win-desktop --unattended --accept-routes
+          $ip = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
+            if ($ip) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
+          "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "On the tailnet as win-desktop ($ip)."
+
+      - name: Prove Remote Desktop is live
+        shell: pwsh
+        continue-on-error: true
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ip = $env:TS_IP
+          Write-Host "Listening sockets on 3389:"
+          Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue |
+            Select-Object LocalAddress, LocalPort, State | Format-Table | Out-String | Write-Host
+
+          $probe = Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue
+          Write-Host "Reachable on the tailnet address: $($probe.TcpTestSucceeded)"
+          if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
+
+          # A real logon through the tailnet address, then read the
+          # security log for the RemoteInteractive logon it produced.
+          cmdkey /generic:TERMSRV/$ip /user:desk /pass:$env:RDP_PASSWORD | Out-Null
+          Start-Process mstsc.exe -ArgumentList "/v:$ip","/w:1280","/h:800","/admin" -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 45
+
+          Write-Host "Sessions:"
+          quser 2>&1 | Out-String | Write-Host
+
+          $logons = Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'Logon Type:\s+10' }
+          if ($logons) {
+            Write-Host "RemoteInteractive logons in the last 5 minutes: $($logons.Count)"
+          } else {
+            Write-Warning "No RemoteInteractive logon recorded yet."
+          }
+          echo "### Windows desktop is up" >> $env:GITHUB_STEP_SUMMARY
+          echo "RDP: win-desktop port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep the session open
+        shell: pwsh
+        run: |
+          Write-Host "Session open for $env:SESSION_MINUTES minutes. Cancel the run to end it early."
+          Start-Sleep -Seconds ([int]$env:SESSION_MINUTES * 60)
+          Write-Host "Session time is up."
