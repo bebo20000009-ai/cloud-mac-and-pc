@@ -131,6 +131,24 @@ jobs:
           Register-ScheduledTask -TaskName 'autosave' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
           Write-Host "Work folder ready at C:\Users\desk\Desktop\work, autosaving every two minutes."
 
+      - name: Free up the machine's name
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up as win-desktop-1."; exit 0 }
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
+          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+          foreach ($d in $devices) {
+            if ($d.hostname -eq "win-desktop") {
+              try {
+                Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h
+                Write-Host "removed old node $($d.id)"
+              } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
+            }
+          }
+          Write-Host "Name win-desktop is free."
+
       - name: Join the tailnet
         shell: pwsh
         env:
