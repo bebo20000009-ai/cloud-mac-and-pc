@@ -69,6 +69,73 @@ jobs:
           echo "git: $(git --version 2>/dev/null || echo none)"
           echo "swift: $(swift --version 2>/dev/null | head -1 || echo none)"
 
+      - name: Start the VNC server in the console session
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VNC_PASSWORD:-}" ]; then
+            echo "The VNC_PASSWORD repository secret is not set." >&2
+            exit 1
+          fi
+          echo "::add-mask::${VNC_PASSWORD}"
+
+          VINE_VERSION="5.3.2"
+          VINE_DMG="$RUNNER_TEMP/VineServer-${VINE_VERSION}.dmg"
+          VINE_SHA256="9cbea2f972b235029c9d68b15004e3d401668c3a24e86d60719eed26f2cc5a71"
+          curl -fsSL --retry 3 --retry-delay 3 --proto =https -o "$VINE_DMG" \
+            "https://github.com/stweil/OSXvnc/releases/download/V${VINE_VERSION}/VineServer-${VINE_VERSION}.dmg"
+          ACTUAL=$(shasum -a 256 "$VINE_DMG" | cut -d' ' -f1)
+          if [ "$ACTUAL" != "$VINE_SHA256" ]; then
+            echo "SHA256 mismatch for the Vine Server download." >&2
+            exit 1
+          fi
+          MOUNT=$(hdiutil attach -nobrowse -readonly "$VINE_DMG" | awk -F'\t' '/\/Volumes\//{gsub(/^ +| +$/, "", $NF); print $NF; exit}')
+          if [ -z "$MOUNT" ]; then
+            echo "Could not mount the Vine Server disk image." >&2
+            exit 1
+          fi
+          SRC=$(find "$MOUNT" -maxdepth 3 -name 'Vine Server.app' -type d | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "The disk image does not contain Vine Server.app." >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/vine-server"
+          ditto "$SRC" "$HOME/vine-server/Vine Server.app"
+          hdiutil detach "$MOUNT" -quiet || true
+          OSXVNC=$(find "$HOME/vine-server/Vine Server.app" -name 'OSXvnc-server' -type f | head -n 1)
+          STOREPASSWD=$(find "$HOME/vine-server/Vine Server.app" -name 'storepasswd' -type f | head -n 1)
+          if [ -z "$OSXVNC" ] || [ -z "$STOREPASSWD" ]; then
+            echo "Vine Server.app is missing its binaries." >&2
+            exit 1
+          fi
+          chmod +x "$OSXVNC" "$STOREPASSWD"
+          # OSXvnc-server lowercases its arguments, so the password file
+          # has to sit at an all-lowercase path.
+          "$STOREPASSWD" "$VNC_PASSWORD" "$HOME/vnc-passwd"
+          chmod 600 "$HOME/vnc-passwd"
+          nohup "$OSXVNC" -rfbport 5900 -rfbauth "$HOME/vnc-passwd" > "$RUNNER_TEMP/osxvnc.log" 2>&1 &
+          VINE_PID=$!
+          OK=""
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$VINE_PID" 2>/dev/null; then
+              echo "OSXvnc-server exited during startup:" >&2
+              cat "$RUNNER_TEMP/osxvnc.log" >&2
+              exit 1
+            fi
+            if nc -z 127.0.0.1 5900 2>/dev/null; then OK=1; break; fi
+            sleep 1
+          done
+          if [ -z "$OK" ]; then
+            echo "Nothing is listening on port 5900." >&2
+            cat "$RUNNER_TEMP/osxvnc.log" >&2
+            exit 1
+          fi
+          # Keep the virtual display awake for the whole session.
+          caffeinate -dimsu -t $(( SESSION_MINUTES * 60 + 300 )) >/dev/null 2>&1 &
+          sudo pmset -a displaysleep 0 sleep 0 disksleep 0 2>/dev/null || true
+          echo "VNC is listening on port 5900."
+
       - name: Clear out dead machines
         env:
           TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
@@ -122,72 +189,27 @@ jobs:
           echo "TS_IP=$TS_IP" >> "$GITHUB_ENV"
           echo "On the tailnet as mac-desktop (${TS_IP})."
 
-      - name: Start the VNC server in the console session
-        env:
-          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+      - name: Make sure the internet still resolves
         run: |
           set -euo pipefail
-          if [ -z "${VNC_PASSWORD:-}" ]; then
-            echo "The VNC_PASSWORD repository secret is not set." >&2
-            exit 1
-          fi
-          echo "::add-mask::${VNC_PASSWORD}"
-
-          VINE_VERSION="5.3.2"
-          VINE_DMG="$RUNNER_TEMP/VineServer-${VINE_VERSION}.dmg"
-          VINE_SHA256="9cbea2f972b235029c9d68b15004e3d401668c3a24e86d60719eed26f2cc5a71"
-          curl -fsSL --proto =https -o "$VINE_DMG" \
-            "https://github.com/stweil/OSXvnc/releases/download/V${VINE_VERSION}/VineServer-${VINE_VERSION}.dmg"
-          ACTUAL=$(shasum -a 256 "$VINE_DMG" | cut -d' ' -f1)
-          if [ "$ACTUAL" != "$VINE_SHA256" ]; then
-            echo "SHA256 mismatch for the Vine Server download." >&2
-            exit 1
-          fi
-          MOUNT=$(hdiutil attach -nobrowse -readonly "$VINE_DMG" | awk -F'\t' '/\/Volumes\//{gsub(/^ +| +$/, "", $NF); print $NF; exit}')
-          if [ -z "$MOUNT" ]; then
-            echo "Could not mount the Vine Server disk image." >&2
-            exit 1
-          fi
-          SRC=$(find "$MOUNT" -maxdepth 3 -name 'Vine Server.app' -type d | head -n 1)
-          if [ -z "$SRC" ]; then
-            echo "The disk image does not contain Vine Server.app." >&2
-            exit 1
-          fi
-          mkdir -p "$HOME/vine-server"
-          ditto "$SRC" "$HOME/vine-server/Vine Server.app"
-          hdiutil detach "$MOUNT" -quiet || true
-          OSXVNC=$(find "$HOME/vine-server/Vine Server.app" -name 'OSXvnc-server' -type f | head -n 1)
-          STOREPASSWD=$(find "$HOME/vine-server/Vine Server.app" -name 'storepasswd' -type f | head -n 1)
-          if [ -z "$OSXVNC" ] || [ -z "$STOREPASSWD" ]; then
-            echo "Vine Server.app is missing its binaries." >&2
-            exit 1
-          fi
-          chmod +x "$OSXVNC" "$STOREPASSWD"
-          # OSXvnc-server lowercases its arguments, so the password file
-          # has to sit at an all-lowercase path.
-          "$STOREPASSWD" "$VNC_PASSWORD" "$HOME/vnc-passwd"
-          chmod 600 "$HOME/vnc-passwd"
-          nohup "$OSXVNC" -rfbport 5900 -rfbauth "$HOME/vnc-passwd" > "$RUNNER_TEMP/osxvnc.log" 2>&1 &
-          VINE_PID=$!
-          OK=""
-          for _ in $(seq 1 30); do
-            if ! kill -0 "$VINE_PID" 2>/dev/null; then
-              echo "OSXvnc-server exited during startup:" >&2
-              cat "$RUNNER_TEMP/osxvnc.log" >&2
-              exit 1
-            fi
-            if nc -z 127.0.0.1 5900 2>/dev/null; then OK=1; break; fi
-            sleep 1
+          ok=""
+          for i in $(seq 1 12); do
+            if curl -sf -o /dev/null --max-time 8 https://api.github.com/rate_limit; then ok=1; break; fi
+            echo "DNS is not answering yet (attempt ${i}); waiting"
+            sleep 5
           done
-          if [ -z "$OK" ]; then
-            echo "Nothing is listening on port 5900." >&2
-            cat "$RUNNER_TEMP/osxvnc.log" >&2
-            exit 1
+          if [ -z "$ok" ]; then
+            echo "Still no public DNS; adding fallback resolvers"
+            IFACE=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')
+            SERVICE=$(networksetup -listnetworkserviceorder | grep -B1 "Device: ${IFACE})" | head -1 | sed -E 's/^\([0-9]+\) //')
+            echo "interface ${IFACE} service ${SERVICE}"
+            if [ -n "${SERVICE}" ]; then
+              sudo networksetup -setdnsservers "${SERVICE}" 100.100.100.100 1.1.1.1 8.8.8.8 || true
+              sleep 5
+            fi
+            if curl -sf -o /dev/null --max-time 10 https://api.github.com/rate_limit; then echo "DNS is back"; else echo "DNS is still broken" >&2; exit 1; fi
           fi
-          # Keep the virtual display awake for the whole session.
-          caffeinate -dimsu -t $(( SESSION_MINUTES * 60 + 300 )) >/dev/null 2>&1 &
-          sudo pmset -a displaysleep 0 sleep 0 disksleep 0 2>/dev/null || true
-          echo "VNC is listening on port 5900."
+          echo "Public DNS works."
 
       - name: Give it a wallpaper
         run: |
