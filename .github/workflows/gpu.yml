@@ -1,0 +1,83 @@
+name: mac-gpu
+
+# One question: does the macOS runner give a real GPU and a display that can
+# be reached remotely, and how fast is it really. Nothing here touches the
+# Windows machine or its session.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "runner image"
+        required: true
+        default: "macos-15"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  gpu:
+    runs-on: ${{ inputs.image }}
+    timeout-minutes: 30
+    steps:
+      - name: What this machine is
+        run: |
+          set -euo pipefail
+          sw_vers
+          echo "arch: $(uname -m)"
+          echo "cpu: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || sysctl -n hw.model)"
+          echo "cores: $(sysctl -n hw.ncpu)"
+          echo "memory_gb: $(( $(sysctl -n hw.memsize) / 1073741824 ))"
+
+      - name: What the system says about the GPU and the display
+        run: |
+          set -euo pipefail
+          system_profiler SPDisplaysDataType || true
+          echo "--- ioreg display entries ---"
+          ioreg -l -w0 | grep -i -E "IOFramebuffer|display|AGXAccelerator|MetalPluginName" | head -30 || true
+
+      - name: Ask Metal directly, and measure it
+        run: |
+          set -euo pipefail
+          echo "aW1wb3J0IE1ldGFsCmltcG9ydCBNZXRhbFBlcmZvcm1hbmNlU2hhZGVycwppbXBvcnQgRm91bmRhdGlvbgoKZnVuYyBzdGFtcChfIHM6IFN0cmluZykgeyBwcmludChzKTsgZmZsdXNoKHN0ZG91dCkgfQoKZ3VhcmQgbGV0IGRldmljZSA9IE1UTENyZWF0ZVN5c3RlbURlZmF1bHREZXZpY2UoKSBlbHNlIHsKICAgIHN0YW1wKCJtZXRhbDogTk8gREVWSUNFIikKICAgIGV4aXQoMSkKfQpzdGFtcCgibWV0YWxfZGV2aWNlOiBcKGRldmljZS5uYW1lKSIpCnN0YW1wKCJtZXRhbF9sb3dfcG93ZXI6IFwoZGV2aWNlLmlzTG93UG93ZXIpIikKc3RhbXAoIm1ldGFsX2hlYWRsZXNzOiBcKGRldmljZS5pc0hlYWRsZXNzKSIpCnN0YW1wKCJtZXRhbF9yZW1vdmFibGU6IFwoZGV2aWNlLmlzUmVtb3ZhYmxlKSIpCnN0YW1wKCJtZXRhbF91bmlmaWVkX21lbW9yeTogXChkZXZpY2UuaGFzVW5pZmllZE1lbW9yeSkiKQpzdGFtcCgibWV0YWxfbWF4X2J1ZmZlcl9tYjogXChkZXZpY2UubWF4QnVmZmVyTGVuZ3RoIC8gKDEwMjQqMTAyNCkpIikKc3RhbXAoIm1ldGFsX3JlY29tbWVuZGVkX21heF93b3JraW5nX3NldF9tYjogXChkZXZpY2UucmVjb21tZW5kZWRNYXhXb3JraW5nU2V0U2l6ZSAvICgxMDI0KjEwMjQpKSIpCgovLyBtZW1vcnkgYmFuZHdpZHRoOiBmaXZlIDUxMiBNQiBibGl0cyBvbiB0aGUgR1BVCmxldCBieXRlcyA9IDUxMiAqIDEwMjQgKiAxMDI0Cmd1YXJkIGxldCBhID0gZGV2aWNlLm1ha2VCdWZmZXIobGVuZ3RoOiBieXRlcywgb3B0aW9uczogLnN0b3JhZ2VNb2RlUHJpdmF0ZSksCiAgICAgIGxldCBiID0gZGV2aWNlLm1ha2VCdWZmZXIobGVuZ3RoOiBieXRlcywgb3B0aW9uczogLnN0b3JhZ2VNb2RlUHJpdmF0ZSksCiAgICAgIGxldCBxdWV1ZSA9IGRldmljZS5tYWtlQ29tbWFuZFF1ZXVlKCkgZWxzZSB7CiAgICBzdGFtcCgiYmxpdDogY291bGQgbm90IGFsbG9jYXRlIGJ1ZmZlcnMiKQogICAgZXhpdCgyKQp9CmxldCB0MCA9IERpc3BhdGNoVGltZS5ub3coKS51cHRpbWVOYW5vc2Vjb25kcwpmb3IgXyBpbiAwLi48NSB7CiAgICBndWFyZCBsZXQgY2IgPSBxdWV1ZS5tYWtlQ29tbWFuZEJ1ZmZlcigpLCBsZXQgYmxpdCA9IGNiLm1ha2VCbGl0Q29tbWFuZEVuY29kZXIoKSBlbHNlIHsgZXhpdCgzKSB9CiAgICBibGl0LmNvcHkoZnJvbTogYSwgc291cmNlT2Zmc2V0OiAwLCB0bzogYiwgZGVzdGluYXRpb25PZmZzZXQ6IDAsIHNpemU6IGJ5dGVzKQogICAgYmxpdC5lbmRFbmNvZGluZygpCiAgICBjYi5jb21taXQoKQogICAgY2Iud2FpdFVudGlsQ29tcGxldGVkKCkKfQpsZXQgdDEgPSBEaXNwYXRjaFRpbWUubm93KCkudXB0aW1lTmFub3NlY29uZHMKbGV0IHNlY3MgPSBEb3VibGUodDEgLSB0MCkgLyAxZTkKbGV0IHRvdGFsR0IgPSBEb3VibGUoYnl0ZXMpICogNS4wIC8gMWU5CnN0YW1wKFN0cmluZyhmb3JtYXQ6ICJibGl0X2diczogJS4xZiAoJS4yZiBHQiBpbiAlLjNmIHMpIiwgdG90YWxHQiAvIHNlY3MsIHRvdGFsR0IsIHNlY3MpKQoKLy8gY29tcHV0ZTogMjA0OHgyMDQ4IGZsb2F0MzIgbWF0cml4IG11bHRpcGx5LCB0ZW4gdGltZXMKbGV0IG4gPSAyMDQ4CmxldCBjb3VudCA9IG4gKiBuICogTWVtb3J5TGF5b3V0PEZsb2F0Pi5zaXplCmZ1bmMgbWF0cml4KCkgLT4gTVBTTWF0cml4PyB7CiAgICBndWFyZCBsZXQgYnVmID0gZGV2aWNlLm1ha2VCdWZmZXIobGVuZ3RoOiBjb3VudCwgb3B0aW9uczogLnN0b3JhZ2VNb2RlUHJpdmF0ZSkgZWxzZSB7IHJldHVybiBuaWwgfQogICAgcmV0dXJuIE1QU01hdHJpeChidWZmZXI6IGJ1ZiwgZGVzY3JpcHRvcjogTVBTTWF0cml4RGVzY3JpcHRvcihyb3dzOiBuLCBjb2x1bW5zOiBuLCByb3dCeXRlczogbiAqIE1lbW9yeUxheW91dDxGbG9hdD4uc2l6ZSwgZGF0YVR5cGU6IC5mbG9hdDMyKSkKfQpndWFyZCBsZXQgQSA9IG1hdHJpeCgpLCBsZXQgQiA9IG1hdHJpeCgpLCBsZXQgQyA9IG1hdHJpeCgpIGVsc2UgewogICAgc3RhbXAoImdlbW06IGNvdWxkIG5vdCBhbGxvY2F0ZSBtYXRyaWNlcyIpCiAgICBleGl0KDQpCn0KbGV0IGdlbW0gPSBNUFNNYXRyaXhNdWx0aXBsaWNhdGlvbihkZXZpY2U6IGRldmljZSwgdHJhbnNwb3NlTGVmdDogZmFsc2UsIHRyYW5zcG9zZVJpZ2h0OiBmYWxzZSwgcmVzdWx0Um93czogbiwgcmVzdWx0Q29sdW1uczogbiwgaW50ZXJpb3JDb2x1bW5zOiBuLCBhbHBoYTogMS4wLCBiZXRhOiAwLjApCmxldCB0MiA9IERpc3BhdGNoVGltZS5ub3coKS51cHRpbWVOYW5vc2Vjb25kcwpmb3IgXyBpbiAwLi48MTAgewogICAgZ3VhcmQgbGV0IGNiID0gcXVldWUubWFrZUNvbW1hbmRCdWZmZXIoKSBlbHNlIHsgZXhpdCg1KSB9CiAgICBnZW1tLmVuY29kZShjb21tYW5kQnVmZmVyOiBjYiwgbGVmdE1hdHJpeDogQSwgcmlnaHRNYXRyaXg6IEIsIHJlc3VsdE1hdHJpeDogQykKICAgIGNiLmNvbW1pdCgpCiAgICBjYi53YWl0VW50aWxDb21wbGV0ZWQoKQp9CmxldCB0MyA9IERpc3BhdGNoVGltZS5ub3coKS51cHRpbWVOYW5vc2Vjb25kcwpsZXQgZ3NlY3MgPSBEb3VibGUodDMgLSB0MikgLyAxZTkKbGV0IGZsb3BzID0gMi4wICogRG91YmxlKG4pICogRG91YmxlKG4pICogRG91YmxlKG4pICogMTAuMApzdGFtcChTdHJpbmcoZm9ybWF0OiAiZ2VtbV9nZmxvcHM6ICUuMWYgKCUuMmYgcyBmb3IgdGVuIDIwNDheMyBtdWx0aXBsaWVzKSIsIGZsb3BzIC8gZ3NlY3MgLyAxZTksIGdzZWNzKSkKCi8vIHdoYXQgdGhlIHN5c3RlbSBzYXlzIGFib3V0IHRoZSBHUFUgYW5kIHRoZSBkaXNwbGF5cwpsZXQgdGFzayA9IFByb2Nlc3MoKQp0YXNrLmV4ZWN1dGFibGVVUkwgPSBVUkwoZmlsZVVSTFdpdGhQYXRoOiAiL3Vzci9zYmluL3N5c3RlbV9wcm9maWxlciIpCnRhc2suYXJndW1lbnRzID0gWyJTUERpc3BsYXlzRGF0YVR5cGUiXQpsZXQgcGlwZSA9IFBpcGUoKQp0YXNrLnN0YW5kYXJkT3V0cHV0ID0gcGlwZQp0cnk/IHRhc2sucnVuKCkKdGFzay53YWl0VW50aWxFeGl0KCkKbGV0IG91dCA9IFN0cmluZyhkYXRhOiBwaXBlLmZpbGVIYW5kbGVGb3JSZWFkaW5nLnJlYWREYXRhVG9FbmRPZkZpbGUoKSwgZW5jb2Rpbmc6IC51dGY4KSA/PyAiIgpzdGFtcCgiLS0tIHN5c3RlbV9wcm9maWxlciBTUERpc3BsYXlzRGF0YVR5cGUgLS0tIikKc3RhbXAob3V0KQo=" | base64 -d > /tmp/gpucheck.swift
+          swift /tmp/gpucheck.swift
+
+      - name: Can a screen be captured at all
+        run: |
+          set -euo pipefail
+          screencapture -x /tmp/console.png || echo "screencapture failed"
+          ls -l /tmp/console.png 2>/dev/null || true
+          python3 -c "import struct;d=open('/tmp/console.png','rb').read(33);w,h=struct.unpack('>II',d[16:24]);print('console_screen: %dx%d' % (w,h))" || echo "could not read the screenshot"
+
+      - name: Is there a second display to be had
+        run: |
+          set -euo pipefail
+          echo "--- displayplacer ---"
+          brew install --quiet displayplacer >/dev/null 2>&1 || true
+          displayplacer list 2>&1 | head -30 || echo "displayplacer not available"
+          echo "--- can we add a virtual one ---"
+          ls /Library/Extensions 2>/dev/null | head -5 || true
+          system_profiler SPDisplaysDataType | grep -i -E "resolution|display type|online" || true
+
+      - name: Video encode on the GPU
+        run: |
+          set -euo pipefail
+          which ffmpeg || brew install --quiet ffmpeg >/dev/null 2>&1 || true
+          if command -v ffmpeg >/dev/null; then
+            ffmpeg -hide_banner -hwaccels 2>&1 | head -10
+            ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=1920x1080:rate=30:duration=20 -c:v h264_videotoolbox -b:v 5M -y /tmp/out.mp4 2>&1 | tail -5 || true
+            ls -l /tmp/out.mp4 2>/dev/null || echo "videotoolbox encode did not produce a file"
+          else
+            echo "no ffmpeg"
+          fi
+
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-gpu-${{ github.run_id }}
+          path: |
+            /tmp/console.png
+            /tmp/out.mp4
+          if-no-files-found: warn
