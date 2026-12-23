@@ -96,6 +96,35 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
+      - name: Make it open straight on the desktop
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Name 'NoLockScreen' -Value 1 -Type DWord
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'DelayedDesktopSwitchTimeout' -Value 0 -Type DWord
+          $win = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+          Set-ItemProperty -Path $win -Name 'AutoAdminLogon' -Value '1' -Type String
+          Set-ItemProperty -Path $win -Name 'DefaultUserName' -Value 'desk' -Type String
+          Set-ItemProperty -Path $win -Name 'DefaultPassword' -Value $env:RDP_PASSWORD -Type String
+          Set-ItemProperty -Path $win -Name 'ForceAutoLogon' -Value '1' -Type String
+          reg load 'HKU\desk' 'C:\Users\desk\NTUSER.DAT' 2>$null | Out-Null
+          New-Item -Path 'Registry::HKEY_USERS\desk\Control Panel\Desktop' -Force | Out-Null
+          Set-ItemProperty -Path 'Registry::HKEY_USERS\desk\Control Panel\Desktop' -Name 'ScreenSaveActive' -Value '0' -Type String
+          Set-ItemProperty -Path 'Registry::HKEY_USERS\desk\Control Panel\Desktop' -Name 'ScreenSaverIsSecure' -Value '0' -Type String
+          reg unload 'HKU\desk' 2>$null | Out-Null
+          powercfg /change monitor-timeout-ac 0 2>$null
+          Write-Host 'lock screen off, auto logon on, no screen saver'
+
+      - name: How busy is the processor
+        shell: pwsh
+        run: |
+          $s = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 2 -MaxSamples 3 -ErrorAction SilentlyContinue
+          if ($s) { $avg = ($s.CounterSamples | Measure-Object -Property CookedValue -Average).Average; "cpu_busy_percent: $([math]::Round($avg,1))" }
+          else { "cpu_busy_percent: $((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average)" }
+          Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 Name, CPU | Format-Table | Out-String | Write-Host
+
       - name: Put his machine back the way he left it
         shell: pwsh
         env:
