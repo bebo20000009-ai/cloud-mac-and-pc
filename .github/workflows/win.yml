@@ -260,10 +260,23 @@ jobs:
             Write-Host "win-desktop is still in use; waiting for the old machine to let go"
             Start-Sleep -Seconds 20
           }
-          & $ts set --hostname=win-desktop 2>$null
-          if ($LASTEXITCODE -ne 0) { & $ts up --hostname=win-desktop --unattended --accept-routes }
-          Start-Sleep -Seconds 5
-          $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
+          # Never take the name away from a machine that is still serving.
+          $stillTaken = $false
+          try {
+            $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+            foreach ($d in $devices) {
+              if ($d.hostname -eq 'win-desktop' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
+            }
+          } catch { }
+          if ($stillTaken) {
+            Write-Host "win-desktop is still in use by another machine; staying on win-desktop-next."
+            $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
+          } else {
+            & $ts set --hostname=win-desktop 2>$null
+            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=win-desktop --unattended --accept-routes }
+            Start-Sleep -Seconds 5
+            $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
+          }
           Write-Host "the tailnet now calls this machine $name"
           $work = "C:\Users\desk\cloudwork"
           $secs = if ($env:RESTORE_SECONDS) { [int]$env:RESTORE_SECONDS } else { 0 }
