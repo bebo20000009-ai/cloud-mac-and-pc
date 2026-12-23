@@ -1,10 +1,11 @@
 name: bebu
 
-# Starts a real Windows machine on a GitHub-hosted runner, turns Remote
-# Desktop on, and keeps it reachable on the tailnet for a few hours.
+# A real Windows 11 machine on a GitHub-hosted runner, reachable over the
+# tailnet as `bebu` with Remote Desktop on 3389.
 #
-# The account he signs in with is a local user "desk" whose password is
-# the RDP_PASSWORD repository secret. Nothing secret is printed.
+# This is deliberately the smallest version that worked: it turns RDP on,
+# joins the tailnet, proves the port answers, and keeps the session open.
+# It changes no other setting on the machine.
 
 on:
   workflow_dispatch:
@@ -12,30 +13,15 @@ on:
       minutes:
         description: "How long the PC stays up, in minutes (5-350)"
         required: true
-        default: "350"
+        default: "330"
         type: string
       chain:
-        description: "Start the next session automatically ten minutes before this one ends"
+        description: "Start the next session automatically before this one ends"
         required: true
         default: "yes"
         type: string
-      node_name:
-        description: "tailnet name for this machine. bebu is his machine; tests use test-1, test-2 ..."
-        required: false
-        default: "bebu"
-        type: string
-      logoff_console:
-        description: "yes: log off the runner's console session so his RDP login is the only one"
-        required: false
-        default: "no"
-        type: string
-      force_save:
-        description: "yes only for a save test: save even if this machine is not the one holding the name"
-        required: false
-        default: "no"
-        type: string
       image:
-        description: "Runner image: windows-11-arm (Windows 11) or windows-2022"
+        description: "Runner image"
         required: true
         default: "windows-11-arm"
         type: string
@@ -61,17 +47,9 @@ jobs:
         shell: pwsh
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List | Out-String | Write-Host
-          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed | Format-List | Out-String | Write-Host
           "memory_gb: {0}" -f [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)
           $d = Get-PSDrive C
           "disk_free_gb: {0} of {1}" -f [math]::Round($d.Free/1GB,1), [math]::Round(($d.Free+$d.Used)/1GB,1)
-          "git: $(git --version 2>$null)"
-          "node: $(node --version 2>$null)"
-          "python: $(python --version 2>&1)"
-          "chrome: $(Test-Path 'C:\Program Files\Google\Chrome\Application\chrome.exe')"
-          "visual_studio: $(Test-Path 'C:\Program Files\Microsoft Visual Studio')"
-          "vscode: $(Test-Path 'C:\Program Files\Microsoft VS Code\Code.exe')"
-          "edge: $(Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')"
 
       - name: Turn Remote Desktop on
         shell: pwsh
@@ -80,11 +58,9 @@ jobs:
         run: |
           if (-not $env:RDP_PASSWORD) { throw "The RDP_PASSWORD repository secret is not set." }
           "::add-mask::$env:RDP_PASSWORD"
-
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1
           Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
-
           $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
           if (Get-LocalUser -Name 'desk' -ErrorAction SilentlyContinue) {
             Set-LocalUser -Name 'desk' -Password $secure
@@ -101,177 +77,23 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
-      - name: Clear the runner's own console session out of the way
-        if: ${{ inputs.logoff_console == 'yes' }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Write-Host "sessions before:"
-          quser 2>&1 | Out-String | Write-Host
-          $lines = quser 2>&1 | Out-String
-          foreach ($l in ($lines -split "`n")) {
-            if ($l -match '^\s*(\S+)\s+(console)\s+(\d+)') {
-              $user = $matches[1]; $id = $matches[3]
-              Write-Host "logging off console session $id (user $user)"
-              logoff $id 2>&1 | Out-String | Write-Host
-            }
-          }
-          Start-Sleep -Seconds 5
-          Write-Host "sessions after:"
-          quser 2>&1 | Out-String | Write-Host
-          Write-Host "the runner is a service, so the job keeps running"
-
-      - name: Put his machine back the way he left it
-        shell: pwsh
-        env:
-          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
-        run: |
-          $start = Get-Date
-          $work = "C:\Users\desk\cloudwork"
-          if (-not (Test-Path "$work\.git")) {
-            if (-not $env:WORK_TOKEN) { Write-Host "No WORK_TOKEN and no checkout; nothing to restore."; exit 0 }
-            $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
-            git clone --quiet $url $work
-            if (-not (Test-Path "$work\.git")) { Write-Host "Nothing to restore yet."; exit 0 }
-          }
-          git -C $work config user.email "desk@cloud-desktop.local"
-          git -C $work config user.name "Cloud desktop"
-          git -C $work pull --rebase --quiet origin main 2>$null
-          foreach ($d in 'Desktop','Documents','Downloads') {
-            $src = Join-Path $work $d
-            if (Test-Path $src) {
-              robocopy $src "C:\Users\desk\$d" /E /R:0 /W:0 /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
-              Write-Host "restored $d"
-            }
-          }
-          $chromeHelper = Join-Path $work 'tools\chrome-profile.ps1'
-          if (Test-Path $chromeHelper) {
-            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $chromeHelper -Mode restore -Work $work -ProfileHome 'C:\Users\desk' } catch { Write-Host "chrome profile restore had a problem: $($_.Exception.Message)" }
-          }
-          $bigRestore = Join-Path $work 'tools\bigfiles.ps1'
-          if (Test-Path $bigRestore) {
-            Write-Host "putting back the big files"
-            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $bigRestore -Mode restore -Work $work -Token $env:WORK_TOKEN -ProfileHome 'C:\Users\desk' } catch { Write-Host "big file restore had a problem: $($_.Exception.Message)" }
-          }
-          $inventory = @()
-          if (Test-Path "$work\installed-apps.json") {
-            try { $inventory = (Get-Content "$work\installed-apps.json" -Raw | ConvertFrom-Json).DisplayName } catch { }
-          }
-          Get-ChildItem "C:\Users\desk\Downloads" -Include *.exe,*.msi -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($inventory -notcontains $_.BaseName) {
-              try {
-                if ($_.Extension -eq ".msi") { Start-Process msiexec.exe -ArgumentList "/i `"$($_.FullName)`" /qn /norestart" -Wait -ErrorAction Stop }
-                else { Start-Process $_.FullName -ArgumentList "/S" -ErrorAction Stop }
-                Write-Host "re-ran installer $($_.Name)"
-              } catch { Write-Host "could not re-run $($_.Name)" }
-            }
-          }
-          if (Test-Path "$work\packages.json") {
-            Write-Host "reinstalling his apps and waiting for them"
-            $action = New-ScheduledTaskAction -Execute 'winget.exe' -Argument "import -i `"$work\packages.json`" --accept-package-agreements --accept-source-agreements"
-            $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-            Register-ScheduledTask -TaskName 'restoreapps' -Action $action -Principal $principal -Force | Out-Null
-            Start-ScheduledTask -TaskName 'restoreapps'
-            for ($i = 0; $i -lt 60; $i++) {
-              Start-Sleep -Seconds 20
-              $state = (Get-ScheduledTask -TaskName 'restoreapps').State
-              if ($state -ne 'Running') { break }
-            }
-            if ((Get-ScheduledTask -TaskName 'restoreapps').State -eq 'Running') { Write-Host "apps still installing after 20 minutes; leaving that running" } else { Write-Host "his apps are back" }
-          }
-          $seconds = [int]((Get-Date) - $start).TotalSeconds
-          "RESTORE_SECONDS=$seconds" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "### Everything was back on this machine in $seconds seconds" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          New-Item -ItemType Directory -Force -Path "$work\handover" | Out-Null
-          @{ state = 'restored'; restore_seconds = $seconds; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu.json" -Encoding UTF8
-          git -C $work add handover/bebu.json
-          git -C $work commit -qm "handover: windows restored in $seconds s" 2>$null
-          git -C $work pull --rebase --quiet origin main 2>$null
-          git -C $work push --quiet origin HEAD:main 2>$null
-          Write-Host "Restore took $seconds seconds."
-
-      - name: Open Chrome and check his profile
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $work = "C:\Users\desk\cloudwork"
-          $helper = Join-Path $work 'tools\chrome-profile.ps1'
-          if (Test-Path $helper) { & powershell -NoProfile -ExecutionPolicy Bypass -File $helper -Mode check -Work $work -ProfileHome 'C:\Users\desk' } else { Write-Host "no profile helper in the repo yet" }
-
-      - name: Save his whole desktop, documents and downloads
-        shell: pwsh
-        env:
-          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
-        run: |
-          if (-not $env:WORK_TOKEN) { Write-Host "WORK_TOKEN secret is not set; nothing will be saved this session."; exit 0 }
-          Write-Host "::add-mask::$env:WORK_TOKEN"
-          $work = "C:\Users\desk\cloudwork"
-          $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
-          if (Test-Path "$work\.git") {
-            git -C $work remote set-url origin $url
-            git -C $work pull --quiet origin main 2>$null
-          } else {
-            git clone --quiet $url $work
-            if (-not (Test-Path "$work\.git")) { New-Item -ItemType Directory -Force -Path $work | Out-Null; git -C $work init -q; git -C $work remote add origin $url }
-          }
-          git -C $work config user.email "desk@cloud-desktop.local"
-          git -C $work config user.name "Cloud desktop"
-          $lines = @(
-            "$work = 'C:\Users\desk\cloudwork'",
-            "git config --global --add safe.directory 'C:\Users\desk\cloudwork' 2>`$null",
-            "foreach (`$d in 'Desktop','Documents','Downloads') {",
-            "  `$src = Join-Path 'C:\Users\desk' `$d",
-            "  if (Test-Path `$src) {",
-            "    robocopy `$src (Join-Path `$work `$d) /MIR /R:0 /W:0 /XD .git Temp tmp AppData /XF *.iso *.rar *.7z *.dmg /MAX:94371840 /NFL /NDL /NJH /NJS /NP | Out-Null",
-            "  }",
-            "}",
-            "winget export -o (Join-Path `$work 'packages.json') --accept-source-agreements 2>`$null | Out-Null",
-            "`$keys = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'",
-            "Get-ItemProperty `$keys -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName } | Select-Object DisplayName,DisplayVersion,Publisher,InstallLocation | Sort-Object DisplayName -Unique | ConvertTo-Json -Depth 3 | Set-Content (Join-Path `$work 'installed-apps.json') -Encoding UTF8",
-            "try { `$lk = [IO.File]::Open('C:\\Users\\Public\\autosave.lock','OpenOrCreate','ReadWrite','None') } catch { exit 0 }",
-            "`$env:WORK_TOKEN = '${{ secrets.WORK_TOKEN }}'",
-            "`$n = ''",
-            "try { `$n = ((& 'C:\Program Files\Tailscale\tailscale.exe' status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0] } catch { }",
-            "if ('${{ inputs.force_save }}' -ne 'yes' -and (`$n -notlike 'bebu*' -or `$n -like '*-next' -or `$n -like '*-retired')) { exit 0 }",
-            "`$big = Join-Path `$work 'tools\bigfiles.ps1'",
-            "if (Test-Path `$big) { `$stamp = 'C:\\Users\\Public\\bigfiles.last'; `$due = `$true; if (Test-Path `$stamp) { `$due = ((Get-Date) - (Get-Item `$stamp).LastWriteTime).TotalMinutes -ge 30 }; if (`$due) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$big -Mode save -Work `$work -Token `$env:WORK_TOKEN | Out-Null; Set-Content `$stamp (Get-Date) } catch { } } }",
-            "`$chrome = Join-Path `$work 'tools\chrome-profile.ps1'",
-            "if (Test-Path `$chrome) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$chrome -Mode save -Work `$work -ProfileHome 'C:\Users\desk' | Out-Null } catch { } }",
-            "Set-Location `$work",
-            "git add -A",
-            "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
-            "`$sp = Join-Path `$work 'tools\\save-push.ps1'",
-            "if (Test-Path `$sp) { & powershell -NoProfile -ExecutionPolicy Bypass -File `$sp -Work `$work }"
-          )
-          Set-Content -Path 'C:\Users\Public\autosave.ps1' -Value $lines -Encoding UTF8
-          $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\autosave.ps1'
-          $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 6)
-          $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-          Register-ScheduledTask -TaskName 'autosave' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
-          Write-Host "Saving Desktop, Documents and Downloads every two minutes."
-
-      - name: Clear out dead machines
+      - name: Free up the machine's name
         shell: pwsh
         env:
           TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
         run: |
-          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; skipping the cleanup."; exit 0 }
+          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up with a suffix."; exit 0 }
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
           $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
           foreach ($d in $devices) {
             if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebu")) { continue }
-            # never touch the machine that holds the real name, even if it looks quiet
-            if ($d.hostname -eq '${{ inputs.node_name }}') { continue }
+            if ($d.hostname -eq 'bebu') { continue }
             $stale = $true
-            if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-10) } catch { $stale = $true } }
+            if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-5) } catch { $stale = $true } }
             if ($stale) {
-              try {
-                Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h
-                Write-Host "removed a dead machine ($($d.hostname))"
-              } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
+              try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed old node $($d.hostname)" } catch { }
             }
           }
-          Write-Host "This machine joins as ${{ inputs.node_name }}-next and takes the real name when the old one lets go."
 
       - name: Join the tailnet
         shell: pwsh
@@ -283,7 +105,7 @@ jobs:
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
           Start-Sleep -Seconds 5
-          & $ts up --authkey=$env:TS_AUTHKEY --hostname=${{ inputs.node_name }}-next --unattended --accept-routes
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebu --unattended --accept-routes
           $ip = $null
           for ($i = 0; $i -lt 30; $i++) {
             $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -292,144 +114,42 @@ jobs:
           }
           if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "On the tailnet as ${{ inputs.node_name }}-next ($ip) for now."
-
-      - name: Take the name bebu once the old machine lets go
-        shell: pwsh
-        env:
-          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
-        run: |
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          $mine = ((& $ts status --json | ConvertFrom-Json).Self.TailscaleIPs)[0]
-          Write-Host "this machine is $mine"
-          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
-          for ($i = 0; $i -lt 180; $i++) {
-            $taken = $false
-            try {
-              $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
-              foreach ($d in $devices) {
-                if ($d.hostname -eq '${{ inputs.node_name }}' -and ($d.addresses -notcontains $mine)) { $taken = $true }
-              }
-            } catch { Write-Host "could not read the tailnet: $($_.Exception.Message)" }
-            if (-not $taken) { break }
-            Write-Host "${{ inputs.node_name }} is still in use; waiting for the old machine to let go"
-            Start-Sleep -Seconds 20
-          }
-          # Never take the name away from a machine that is still serving.
-          $stillTaken = $false
-          try {
-            $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
-            foreach ($d in $devices) {
-              if ($d.hostname -eq '${{ inputs.node_name }}' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
-            }
-          } catch { }
-          if ($stillTaken) {
-            Write-Host "bebu is still in use by another machine; staying on bebu-next."
-            $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
-          } else {
-            & $ts set --hostname=${{ inputs.node_name }} 2>$null
-            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=${{ inputs.node_name }} --unattended --accept-routes }
-            Start-Sleep -Seconds 5
-            $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
-          }
-          Write-Host "the tailnet now calls this machine $name"
-          $work = "C:\Users\desk\cloudwork"
-          $secs = if ($env:RESTORE_SECONDS) { [int]$env:RESTORE_SECONDS } else { 0 }
-          @{ state = 'ready'; restore_seconds = $secs; name = $name; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu.json" -Encoding UTF8
-          git -C $work add handover/bebu.json
-          git -C $work commit -qm "handover: windows is serving as $name" 2>$null
-          git -C $work pull --rebase --quiet origin main 2>$null
-          git -C $work push --quiet origin HEAD:main 2>$null
+          "On the tailnet as bebu ($ip)."
 
       - name: Prove Remote Desktop is live
-        shell: pwsh
         continue-on-error: true
-        env:
-          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        shell: pwsh
         run: |
           $ip = $env:TS_IP
           Write-Host "Listening sockets on 3389:"
           Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue |
             Select-Object LocalAddress, LocalPort, State | Format-Table | Out-String | Write-Host
-
           $probe = Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue
-          Write-Host "Reachable on the tailnet address: $($probe.TcpTestSucceeded)"
+          Write-Host "reachable on the tailnet address: $($probe.TcpTestSucceeded)"
+          Write-Host "sessions on this machine:"
+          quser 2>&1 | Out-String | Write-Host
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
 
-          # No mstsc logon here: that would take the console session away
-          # from him if he happens to connect while this runs.
-          $q = quser 2>&1 | Out-String
-          Write-Host "sessions on this machine:"
-          Write-Host $q
-          echo "### Windows desktop is up" >> $env:GITHUB_STEP_SUMMARY
-          echo "RDP: bebu port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
-
-      - name: Final save
-        if: always()
-        shell: pwsh
-        run: |
-          $work = "C:\Users\desk\cloudwork"
-          if (Test-Path $work) {
-            git -C $work add -A
-            git -C $work commit -qm "final save" 2>$null
-            git -C $work push -q origin HEAD:main 2>$null
-            Write-Host "Final save done."
-          }
-
       - name: Keep the session open, and hand over to the next one
+        if: always()
         shell: pwsh
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
           CHAIN: ${{ inputs.chain }}
           IMAGE: ${{ inputs.image }}
         run: |
-          $startStep = Get-Date
           $total = [int]$env:SESSION_MINUTES
-          $lead = 40
+          $lead = 15
           $handover = $total - $lead
           if ($handover -lt 1) { $handover = $total }
-          Write-Host "Session open for $total minutes. The next machine starts $lead minutes before the end and takes over before this one closes."
+          Write-Host "Session open for $total minutes. Cancel the run to end it early."
           Start-Sleep -Seconds ($handover * 60)
-          $work = "C:\Users\desk\cloudwork"
-          if ($env:CHAIN -ne "yes" -or -not $env:WORK_TOKEN) { Write-Host "Not chaining: chain is $($env:CHAIN)."; exit 0 }
-          $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
-          try {
-            Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
-            Write-Host "The next machine is starting now."
-          } catch { Write-Host "Could not queue the next session: $($_.Exception.Message)" }
-          function Get-State {
-            git -C $work fetch --quiet origin main 2>$null
+          if ($env:CHAIN -eq "yes" -and $env:WORK_TOKEN) {
+            $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
             try {
-              $raw = git -C $work show origin/main:handover/bebu.json 2>$null
-              if ($raw) { return ($raw | ConvertFrom-Json).state } else { return "" }
-            } catch { return "" }
-          }
-          $deadline = (Get-Date).AddMinutes($total - $handover - 1)
-          $restored = $false
-          while ((Get-Date) -lt $deadline) {
-            $s = Get-State
-            if ($s -eq 'restored' -or $s -eq 'ready') { $restored = $true; break }
-            Start-Sleep -Seconds 20
-          }
-          if ($restored) {
-            Write-Host "The next machine has everything back. Letting go of the name."
-            $ts = "C:\Program Files\Tailscale\tailscale.exe"
-            if (Test-Path $ts) {
-              & $ts set --hostname=${{ inputs.node_name }}-retired 2>$null
-              if ($LASTEXITCODE -ne 0) { & $ts up --hostname=${{ inputs.node_name }}-retired --unattended --accept-routes 2>$null | Out-Null }
-            }
-            New-Item -ItemType Directory -Force -Path "$work\handover" | Out-Null
-            @{ state = 'name_free'; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu-old.json" -Encoding UTF8
-            git -C $work add handover/bebu-old.json
-            git -C $work commit -qm "handover: name freed" 2>$null
-            git -C $work push --quiet origin HEAD:main 2>$null
-            for ($i = 0; $i -lt 20; $i++) {
-              if ((Get-State) -eq 'ready') { Write-Host "The next machine is serving as bebu."; break }
-              Start-Sleep -Seconds 15
-            }
-          } else {
-            Write-Host "The next machine did not finish in time; keeping the name until the end."
-          }
-          $endAt = $startStep.AddMinutes($total - 1)
-          while ((Get-Date) -lt $endAt) { Start-Sleep -Seconds 30 }
+              Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
+              Write-Host "The next machine is starting now."
+            } catch { Write-Host "Could not queue the next session: $($_.Exception.Message)" }
+          } else { Write-Host "Not chaining." }
+          Start-Sleep -Seconds ($lead * 60)
           Write-Host "Session time is up."
