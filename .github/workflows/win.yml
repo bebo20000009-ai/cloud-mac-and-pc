@@ -358,22 +358,11 @@ jobs:
           Write-Host "Reachable on the tailnet address: $($probe.TcpTestSucceeded)"
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
 
-          # A real logon through the tailnet address, then read the
-          # security log for the RemoteInteractive logon it produced.
-          cmdkey /generic:TERMSRV/$ip /user:desk /pass:$env:RDP_PASSWORD | Out-Null
-          Start-Process mstsc.exe -ArgumentList "/v:$ip","/w:1280","/h:800","/admin" -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 45
-
-          Write-Host "Sessions:"
-          quser 2>&1 | Out-String | Write-Host
-
-          $logons = Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match 'Logon Type:\s+10' }
-          if ($logons) {
-            Write-Host "RemoteInteractive logons in the last 5 minutes: $($logons.Count)"
-          } else {
-            Write-Warning "No RemoteInteractive logon recorded yet."
-          }
+          # No mstsc logon here: that would take the console session away
+          # from him if he happens to connect while this runs.
+          $q = quser 2>&1 | Out-String
+          Write-Host "sessions on this machine:"
+          Write-Host $q
           echo "### Windows desktop is up" >> $env:GITHUB_STEP_SUMMARY
           echo "RDP: bebu port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
 
