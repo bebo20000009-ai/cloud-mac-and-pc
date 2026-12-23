@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   mac:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 360
     steps:
       - name: Check the session length
@@ -46,6 +46,16 @@ jobs:
             exit 1
           fi
           echo "SESSION_MINUTES=$m" >> "$GITHUB_ENV"
+
+      - name: What this machine is
+        run: |
+          set -euo pipefail
+          sw_vers
+          echo "cpu: $(sysctl -n machdep.cpu.brand_string)"
+          echo "cores: $(sysctl -n hw.ncpu)"
+          echo "memory_bytes: $(sysctl -n hw.memsize)"
+          echo "memory_gb: $(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          echo "arch: $(uname -m)"
 
       - name: Join the tailnet
         env:
