@@ -28,10 +28,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: win-desktop
-  cancel-in-progress: false
-
 jobs:
   windows:
     runs-on: ${{ inputs.image }}
@@ -109,6 +105,19 @@ jobs:
               Write-Host "restored $d"
             }
           }
+          $inventory = @()
+          if (Test-Path "$work\installed-apps.json") {
+            try { $inventory = (Get-Content "$work\installed-apps.json" -Raw | ConvertFrom-Json).DisplayName } catch { }
+          }
+          Get-ChildItem "C:\Users\desk\Downloads" -Include *.exe,*.msi -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($inventory -notcontains $_.BaseName) {
+              try {
+                if ($_.Extension -eq ".msi") { Start-Process msiexec.exe -ArgumentList "/i `"$($_.FullName)`" /qn /norestart" -Wait -ErrorAction Stop }
+                else { Start-Process $_.FullName -ArgumentList "/S" -ErrorAction Stop }
+                Write-Host "re-ran installer $($_.Name)"
+              } catch { Write-Host "could not re-run $($_.Name)" }
+            }
+          }
           if (Test-Path "$work\packages.json") {
             $action = New-ScheduledTaskAction -Execute 'winget.exe' -Argument "import -i `"$work\packages.json`" --accept-package-agreements --accept-source-agreements"
             $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -145,6 +154,8 @@ jobs:
             "  }",
             "}",
             "winget export -o (Join-Path `$work 'packages.json') --accept-source-agreements 2>`$null | Out-Null",
+            "`$keys = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'",
+            "Get-ItemProperty `$keys -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName } | Select-Object DisplayName,DisplayVersion,Publisher,InstallLocation | Sort-Object DisplayName -Unique | ConvertTo-Json -Depth 3 | Set-Content (Join-Path `$work 'installed-apps.json') -Encoding UTF8",
             "Set-Location `$work",
             "git add -A",
             "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
@@ -156,6 +167,26 @@ jobs:
           $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
           Register-ScheduledTask -TaskName 'autosave' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
           Write-Host "Saving Desktop, Documents and Downloads every two minutes."
+
+      - name: Free up the machine's name
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up with a suffix."; exit 0 }
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
+          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+          foreach ($d in $devices) {
+            $stale = $true
+            if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen) -lt (Get-Date).AddMinutes(-5) } catch { $stale = $true } }
+            if ($d.hostname -eq "win-desktop" -and $stale) {
+              try {
+                Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h
+                Write-Host "removed old node $($d.id)"
+              } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
+            }
+          }
+          Write-Host "Name win-desktop is free."
 
       - name: Join the tailnet
         shell: pwsh
@@ -237,10 +268,16 @@ jobs:
           Write-Host "Session open for $total minutes. Cancel the run to end it early."
           Start-Sleep -Seconds ($handover * 60)
           if ($env:CHAIN -eq "yes" -and $env:WORK_TOKEN) {
+            $ts = "C:\Program Files\Tailscale\tailscale.exe"
+            if (Test-Path $ts) {
+              & $ts up --hostname=win-desktop-retired --unattended --accept-routes 2>$null | Out-Null
+              Write-Host "This machine is now win-desktop-retired so the next one can take the name."
+              Start-Sleep -Seconds 15
+            }
             $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
             try {
               Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
-              Write-Host "Next session queued; it starts as soon as this one ends."
+              Write-Host "The next machine is starting now; it takes the name win-desktop and is ready before this one ends."
             } catch {
               Write-Host "Could not queue the next session: $($_.Exception.Message)"
             }
