@@ -12,7 +12,12 @@ on:
       minutes:
         description: "How long the PC stays up, in minutes (5-350)"
         required: true
-        default: "60"
+        default: "350"
+        type: string
+      chain:
+        description: "Start the next session automatically ten minutes before this one ends"
+        required: true
+        default: "yes"
         type: string
       image:
         description: "Runner image: windows-11-arm (Windows 11) or windows-2022"
@@ -193,9 +198,28 @@ jobs:
             Write-Host "Final save done."
           }
 
-      - name: Keep the session open
+      - name: Keep the session open, and hand over to the next one
         shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+          CHAIN: ${{ inputs.chain }}
+          IMAGE: ${{ inputs.image }}
         run: |
-          Write-Host "Session open for $env:SESSION_MINUTES minutes. Cancel the run to end it early."
-          Start-Sleep -Seconds ([int]$env:SESSION_MINUTES * 60)
+          $total = [int]$env:SESSION_MINUTES
+          $handover = $total - 10
+          if ($handover -lt 1) { $handover = $total }
+          Write-Host "Session open for $total minutes. Cancel the run to end it early."
+          Start-Sleep -Seconds ($handover * 60)
+          if ($env:CHAIN -eq "yes" -and $env:WORK_TOKEN) {
+            $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
+            try {
+              Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
+              Write-Host "Next session queued; it starts as soon as this one ends."
+            } catch {
+              Write-Host "Could not queue the next session: $($_.Exception.Message)"
+            }
+          } else {
+            Write-Host "Not chaining: chain is $env:CHAIN."
+          }
+          Start-Sleep -Seconds (($total - $handover) * 60)
           Write-Host "Session time is up."
