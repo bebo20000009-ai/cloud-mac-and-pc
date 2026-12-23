@@ -235,6 +235,9 @@ jobs:
               echo "restored $d"
             fi
           done
+          if [ -x "$WORK/tools/bigfiles-restore.sh" ]; then
+            "$WORK/tools/bigfiles-restore.sh" "$WORK" "$WORK_TOKEN" || true
+          fi
           if [ -f "$WORK/Brewfile" ]; then
             nohup brew bundle --file="$WORK/Brewfile" > "$HOME/brew-restore.log" 2>&1 &
             echo "reinstalling his Homebrew apps in the background"
@@ -260,7 +263,7 @@ jobs:
           cd "$WORK"
           git config user.email "desk@cloud-desktop.local"
           git config user.name "Cloud desktop"
-          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  brew bundle dump --force --file="$WORK/Brewfile" >/dev/null 2>&1 || true\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
+          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  brew bundle dump --force --file="$WORK/Brewfile" >/dev/null 2>&1 || true\n  [ -x "$WORK/tools/bigfiles.sh" ] && "$WORK/tools/bigfiles.sh" "$WORK" "$WORK_TOKEN" >/dev/null 2>&1 || true\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
           chmod +x "$HOME/autosave.sh"
           nohup "$HOME/autosave.sh" > "$HOME/autosave.log" 2>&1 &
           echo "Saving Desktop, Documents and Downloads every two minutes."
