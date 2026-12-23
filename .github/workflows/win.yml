@@ -137,6 +137,7 @@ jobs:
           git -C $work config user.name "Cloud desktop"
           $lines = @(
             "$work = 'C:\Users\desk\cloudwork'",
+            "git config --global --add safe.directory 'C:\Users\desk\cloudwork' 2>`$null",
             "foreach (`$d in 'Desktop','Documents','Downloads') {",
             "  `$src = Join-Path 'C:\Users\desk' `$d",
             "  if (Test-Path `$src) {",
