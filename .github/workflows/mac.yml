@@ -273,6 +273,9 @@ jobs:
               echo "restored $d"
             fi
           done
+          if [ -x "$WORK/tools/chrome-profile.sh" ]; then
+            "$WORK/tools/chrome-profile.sh" restore "$WORK" || true
+          fi
           if [ -x "$WORK/tools/bigfiles-restore.sh" ]; then
             echo "putting back the big files"
             "$WORK/tools/bigfiles-restore.sh" "$WORK" "$WORK_TOKEN" || echo "big file restore had a problem"
@@ -301,6 +304,17 @@ jobs:
           git commit -qm "handover: mac restored in ${RESTORE_SECONDS}s" || true
           git pull --rebase -q origin main || true
           git push -q origin HEAD:main || echo "could not publish the handover note"
+
+      - name: Open Chrome and check his profile
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          WORK="$HOME/cloudwork"
+          if [ -x "$WORK/tools/chrome-profile.sh" ]; then
+            "$WORK/tools/chrome-profile.sh" check "$WORK" || true
+          else
+            echo "no profile helper in the repo yet"
+          fi
 
       - name: Take the name mac-desktop once the old machine lets go
         env:
@@ -368,7 +382,7 @@ jobs:
           cd "$WORK"
           git config user.email "desk@cloud-desktop.local"
           git config user.name "Cloud desktop"
-          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  brew bundle dump --force --file="$WORK/Brewfile" >/dev/null 2>&1 || true\n  [ -x "$WORK/tools/bigfiles.sh" ] && "$WORK/tools/bigfiles.sh" "$WORK" "$WORK_TOKEN" >/dev/null 2>&1 || true\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git pull --rebase -q origin main || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
+          printf '#!/bin/bash\nWORK="$HOME/cloudwork"\nwhile true; do\n  sleep 120\n  cd "$WORK" || exit 0\n  for d in Desktop Documents Downloads; do\n    if [ -d "$HOME/$d" ]; then\n      mkdir -p "$WORK/$d"\n      rsync -a --delete --max-size=90m --exclude=.DS_Store --exclude=.git "$HOME/$d/" "$WORK/$d/" 2>/dev/null || true\n    fi\n  done\n  brew bundle dump --force --file="$WORK/Brewfile" >/dev/null 2>&1 || true\n  [ -x "$WORK/tools/chrome-profile.sh" ] && "$WORK/tools/chrome-profile.sh" save "$WORK" >/dev/null 2>&1 || true\n  [ -x "$WORK/tools/bigfiles.sh" ] && "$WORK/tools/bigfiles.sh" "$WORK" "$WORK_TOKEN" >/dev/null 2>&1 || true\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git pull --rebase -q origin main || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
           chmod +x "$HOME/autosave.sh"
           nohup "$HOME/autosave.sh" > "$HOME/autosave.log" 2>&1 &
           echo "Saving Desktop, Documents and Downloads every two minutes."
