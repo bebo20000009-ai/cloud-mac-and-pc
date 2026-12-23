@@ -19,6 +19,11 @@ on:
         required: true
         default: "yes"
         type: string
+      node_name:
+        description: "tailnet name for this machine. bebu is his machine; tests use test-1, test-2 ..."
+        required: false
+        default: "bebu"
+        type: string
       force_save:
         description: "yes only for a save test: save even if this machine is not the one holding the name"
         required: false
@@ -230,6 +235,8 @@ jobs:
           $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
           foreach ($d in $devices) {
             if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebu")) { continue }
+            # never touch the machine that holds the real name, even if it looks quiet
+            if ($d.hostname -eq '${{ inputs.node_name }}') { continue }
             $stale = $true
             if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-10) } catch { $stale = $true } }
             if ($stale) {
@@ -239,7 +246,7 @@ jobs:
               } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
             }
           }
-          Write-Host "This machine joins as bebu-next and takes the real name when the old one lets go."
+          Write-Host "This machine joins as ${{ inputs.node_name }}-next and takes the real name when the old one lets go."
 
       - name: Join the tailnet
         shell: pwsh
@@ -251,7 +258,7 @@ jobs:
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
           Start-Sleep -Seconds 5
-          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebu-next --unattended --accept-routes
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=${{ inputs.node_name }}-next --unattended --accept-routes
           $ip = $null
           for ($i = 0; $i -lt 30; $i++) {
             $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -260,7 +267,7 @@ jobs:
           }
           if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "On the tailnet as bebu-next ($ip) for now."
+          "On the tailnet as ${{ inputs.node_name }}-next ($ip) for now."
 
       - name: Take the name bebu once the old machine lets go
         shell: pwsh
@@ -271,16 +278,16 @@ jobs:
           $mine = ((& $ts status --json | ConvertFrom-Json).Self.TailscaleIPs)[0]
           Write-Host "this machine is $mine"
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
-          for ($i = 0; $i -lt 60; $i++) {
+          for ($i = 0; $i -lt 180; $i++) {
             $taken = $false
             try {
               $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
               foreach ($d in $devices) {
-                if ($d.hostname -eq 'bebu' -and ($d.addresses -notcontains $mine)) { $taken = $true }
+                if ($d.hostname -eq '${{ inputs.node_name }}' -and ($d.addresses -notcontains $mine)) { $taken = $true }
               }
             } catch { Write-Host "could not read the tailnet: $($_.Exception.Message)" }
             if (-not $taken) { break }
-            Write-Host "bebu is still in use; waiting for the old machine to let go"
+            Write-Host "${{ inputs.node_name }} is still in use; waiting for the old machine to let go"
             Start-Sleep -Seconds 20
           }
           # Never take the name away from a machine that is still serving.
@@ -288,15 +295,15 @@ jobs:
           try {
             $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
             foreach ($d in $devices) {
-              if ($d.hostname -eq 'bebu' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
+              if ($d.hostname -eq '${{ inputs.node_name }}' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
             }
           } catch { }
           if ($stillTaken) {
             Write-Host "bebu is still in use by another machine; staying on bebu-next."
             $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
           } else {
-            & $ts set --hostname=bebu 2>$null
-            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=bebu --unattended --accept-routes }
+            & $ts set --hostname=${{ inputs.node_name }} 2>$null
+            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=${{ inputs.node_name }} --unattended --accept-routes }
             Start-Sleep -Seconds 5
             $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
           }
@@ -394,8 +401,8 @@ jobs:
             Write-Host "The next machine has everything back. Letting go of the name."
             $ts = "C:\Program Files\Tailscale\tailscale.exe"
             if (Test-Path $ts) {
-              & $ts set --hostname=bebu-retired 2>$null
-              if ($LASTEXITCODE -ne 0) { & $ts up --hostname=bebu-retired --unattended --accept-routes 2>$null | Out-Null }
+              & $ts set --hostname=${{ inputs.node_name }}-retired 2>$null
+              if ($LASTEXITCODE -ne 0) { & $ts up --hostname=${{ inputs.node_name }}-retired --unattended --accept-routes 2>$null | Out-Null }
             }
             New-Item -ItemType Directory -Force -Path "$work\handover" | Out-Null
             @{ state = 'name_free'; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu-old.json" -Encoding UTF8
