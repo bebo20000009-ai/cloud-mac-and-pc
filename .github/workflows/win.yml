@@ -47,6 +47,15 @@ jobs:
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List | Out-String | Write-Host
           Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed | Format-List | Out-String | Write-Host
           "memory_gb: {0}" -f [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)
+          $d = Get-PSDrive C
+          "disk_free_gb: {0} of {1}" -f [math]::Round($d.Free/1GB,1), [math]::Round(($d.Free+$d.Used)/1GB,1)
+          "git: $(git --version 2>$null)"
+          "node: $(node --version 2>$null)"
+          "python: $(python --version 2>&1)"
+          "chrome: $(Test-Path 'C:\Program Files\Google\Chrome\Application\chrome.exe')"
+          "visual_studio: $(Test-Path 'C:\Program Files\Microsoft Visual Studio')"
+          "vscode: $(Test-Path 'C:\Program Files\Microsoft VS Code\Code.exe')"
+          "edge: $(Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')"
 
       - name: Turn Remote Desktop on
         shell: pwsh
