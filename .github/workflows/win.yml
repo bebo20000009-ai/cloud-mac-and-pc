@@ -1,11 +1,11 @@
-name: bebu
+name: bebo
 
 # A real Windows 11 machine on a GitHub-hosted runner, reachable over the
-# tailnet as `bebu` with Remote Desktop on 3389.
+# tailnet as `bebo` with Remote Desktop on 3389, user `desk`.
 #
-# This is deliberately the smallest version that worked: it turns RDP on,
-# joins the tailnet, proves the port answers, and keeps the session open.
-# It changes no other setting on the machine.
+# It turns RDP on, finishes the machine's first logon so the profile and the
+# privacy screens are dealt with before anyone connects, joins the tailnet,
+# proves the port answers, and keeps the session open.
 
 on:
   workflow_dispatch:
@@ -77,6 +77,49 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
+      - name: Finish the first logon before anyone connects
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          # the privacy / "let's finish setting up" screens and the inking
+          # prompt are what he kept landing on; switch them off for everyone
+          New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name 'DisablePrivacyExperience' -Value 1 -Type DWord
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Name 'DisableVoice' -Value 1 -Type DWord
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Name 'UnattendCreatedUser' -Value 1 -Type DWord
+          # make the desk profile once, here, so his first connection lands on a desktop
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential('desk', $secure)
+          try {
+            Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -Credential $cred -Wait -ErrorAction Stop
+            Write-Host "started one process as desk, which creates the profile"
+          } catch { Write-Host "could not start a process as desk: $($_.Exception.Message)" }
+          Start-Sleep -Seconds 10
+          $prof = Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.LocalPath -like '*\desk' }
+          if ($prof) {
+            Write-Host "desk profile exists: $($prof.LocalPath)"
+            $sid = $prof.SID
+            $hive = "C:\Users\desk\NTUSER.DAT"
+            if (Test-Path $hive) {
+              reg load 'HKU\desk' $hive 2>&1 | Out-Null
+              New-Item -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force -ErrorAction SilentlyContinue | Out-Null
+              Set-ItemProperty -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+              New-Item -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Force -ErrorAction SilentlyContinue | Out-Null
+              foreach ($k in 'SilentInstalledAppsEnabled','SubscribedContent-310093Enabled','SubscribedContent-338389Enabled','SoftLandingEnabled','SystemPaneSuggestionsEnabled') {
+                Set-ItemProperty -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Name $k -Value 0 -Type DWord -ErrorAction SilentlyContinue
+              }
+              reg unload 'HKU\desk' 2>&1 | Out-Null
+              Write-Host "desk user settings written"
+            }
+          } else {
+            Write-Host "no desk profile yet"
+          }
+
       - name: Free up the machine's name
         shell: pwsh
         env:
@@ -86,8 +129,8 @@ jobs:
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
           $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
           foreach ($d in $devices) {
-            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebu")) { continue }
-            if ($d.hostname -eq 'bebu') { continue }
+            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebo")) { continue }
+            if ($d.hostname -eq 'bebo') { continue }
             $stale = $true
             if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-5) } catch { $stale = $true } }
             if ($stale) {
@@ -105,7 +148,7 @@ jobs:
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
           Start-Sleep -Seconds 5
-          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebu --unattended --accept-routes
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebo --unattended --accept-routes
           $ip = $null
           for ($i = 0; $i -lt 30; $i++) {
             $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -114,7 +157,7 @@ jobs:
           }
           if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "On the tailnet as bebu ($ip)."
+          "On the tailnet as bebo ($ip)."
 
       - name: Prove Remote Desktop is live
         continue-on-error: true
