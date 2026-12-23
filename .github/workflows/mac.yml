@@ -303,9 +303,15 @@ jobs:
             echo "mac-desktop is still in use; waiting for the old machine to let go"
             sleep 20
           done
-          sudo tailscale set --hostname=mac-desktop 2>/dev/null \
-            || sudo tailscale up --hostname=mac-desktop --accept-dns=false --reset
-          sleep 5
+          # Never take the name away from a machine that is still serving.
+          if [ -n "$(holder)" ]; then
+            echo "mac-desktop is still in use by another machine; staying on mac-desktop-next."
+          else
+            TS_BIN=$(command -v tailscale || echo /usr/local/bin/tailscale)
+            sudo "$TS_BIN" set --hostname=mac-desktop 2>/dev/null \
+              || sudo "$TS_BIN" up --hostname=mac-desktop --accept-dns=false --reset
+            sleep 5
+          fi
           NAME=$(tailscale status --json 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].split(".")[0])' || true)
           echo "the tailnet now calls this machine ${NAME}"
           if [ "${NAME}" != "mac-desktop" ]; then
@@ -433,8 +439,9 @@ jobs:
           done
           if [ -n "$restored" ]; then
             echo "The next machine has everything back. Letting go of the name."
-            sudo tailscale set --hostname=mac-desktop-retired 2>/dev/null \
-              || sudo tailscale up --hostname=mac-desktop-retired --accept-dns=false --reset || true
+            TS_BIN=$(command -v tailscale || echo /usr/local/bin/tailscale)
+            sudo "$TS_BIN" set --hostname=mac-desktop-retired 2>/dev/null \
+              || sudo "$TS_BIN" up --hostname=mac-desktop-retired --accept-dns=false --reset || true
             mkdir -p "$WORK/handover"
             printf '{"state":"name_free","ts":%s}\n' "$(date +%s)" > "$WORK/handover/mac-desktop-old.json"
             git -C "$WORK" add handover/mac-desktop-old.json
