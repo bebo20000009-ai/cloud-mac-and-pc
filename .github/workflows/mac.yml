@@ -56,6 +56,14 @@ jobs:
           echo "memory_bytes: $(sysctl -n hw.memsize)"
           echo "memory_gb: $(( $(sysctl -n hw.memsize) / 1073741824 ))"
           echo "arch: $(uname -m)"
+          echo "disk_free: $(df -h / | awk 'NR==2 {print $4" free of "$2}')"
+          echo "xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ' || echo none)"
+          echo "xcode_select: $(xcode-select -p 2>/dev/null || echo none)"
+          echo "brew: $(brew --version 2>/dev/null | head -1 || echo none)"
+          echo "node: $(node --version 2>/dev/null || echo none)"
+          echo "python3: $(python3 --version 2>/dev/null || echo none)"
+          echo "git: $(git --version 2>/dev/null || echo none)"
+          echo "swift: $(swift --version 2>/dev/null | head -1 || echo none)"
 
       - name: Join the tailnet
         env:
