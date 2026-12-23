@@ -116,12 +116,12 @@ jobs:
           }
           $chromeHelper = Join-Path $work 'tools\chrome-profile.ps1'
           if (Test-Path $chromeHelper) {
-            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $chromeHelper -Mode restore -Work $work -Home 'C:\Users\desk' } catch { Write-Host "chrome profile restore had a problem: $($_.Exception.Message)" }
+            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $chromeHelper -Mode restore -Work $work -ProfileHome 'C:\Users\desk' } catch { Write-Host "chrome profile restore had a problem: $($_.Exception.Message)" }
           }
           $bigRestore = Join-Path $work 'tools\bigfiles.ps1'
           if (Test-Path $bigRestore) {
             Write-Host "putting back the big files"
-            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $bigRestore -Mode restore -Work $work -Token $env:WORK_TOKEN -Home 'C:\Users\desk' } catch { Write-Host "big file restore had a problem: $($_.Exception.Message)" }
+            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $bigRestore -Mode restore -Work $work -Token $env:WORK_TOKEN -ProfileHome 'C:\Users\desk' } catch { Write-Host "big file restore had a problem: $($_.Exception.Message)" }
           }
           $inventory = @()
           if (Test-Path "$work\installed-apps.json") {
@@ -166,7 +166,7 @@ jobs:
         run: |
           $work = "C:\Users\desk\cloudwork"
           $helper = Join-Path $work 'tools\chrome-profile.ps1'
-          if (Test-Path $helper) { & powershell -NoProfile -ExecutionPolicy Bypass -File $helper -Mode check -Work $work -Home 'C:\Users\desk' } else { Write-Host "no profile helper in the repo yet" }
+          if (Test-Path $helper) { & powershell -NoProfile -ExecutionPolicy Bypass -File $helper -Mode check -Work $work -ProfileHome 'C:\Users\desk' } else { Write-Host "no profile helper in the repo yet" }
 
       - name: Save his whole desktop, documents and downloads
         shell: pwsh
@@ -206,35 +206,12 @@ jobs:
             "`$big = Join-Path `$work 'tools\bigfiles.ps1'",
             "if (Test-Path `$big) { `$stamp = 'C:\\Users\\Public\\bigfiles.last'; `$due = `$true; if (Test-Path `$stamp) { `$due = ((Get-Date) - (Get-Item `$stamp).LastWriteTime).TotalMinutes -ge 30 }; if (`$due) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$big -Mode save -Work `$work -Token `$env:WORK_TOKEN | Out-Null; Set-Content `$stamp (Get-Date) } catch { } } }",
             "`$chrome = Join-Path `$work 'tools\chrome-profile.ps1'",
-            "if (Test-Path `$chrome) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$chrome -Mode save -Work `$work -Home 'C:\Users\desk' | Out-Null } catch { } }",
+            "if (Test-Path `$chrome) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$chrome -Mode save -Work `$work -ProfileHome 'C:\Users\desk' | Out-Null } catch { } }",
             "Set-Location `$work",
             "git add -A",
             "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
-            "`$out = (git push origin HEAD:main 2>&1 | Out-String)",
-            "if (`$LASTEXITCODE -ne 0) {",
-            "  Write-Host ('PUSH FAILED: ' + `$out)",
-            "  git pull --rebase origin main 2>&1 | Out-Null",
-            "  `$out = (git push origin HEAD:main 2>&1 | Out-String)",
-            "  if (`$LASTEXITCODE -ne 0) {",
-            "    Write-Host ('PUSH FAILED after rebase: ' + `$out)",
-            "    git push --force-with-lease origin HEAD:main 2>&1 | Out-Null",
-            "    if (`$LASTEXITCODE -ne 0) {",
-            "      `$c = 0",
-            "      if (Test-Path 'C:\\Users\\Public\\savefail.count') { `$c = [int](Get-Content 'C:\\Users\\Public\\savefail.count') }",
-            "      `$c = `$c + 1",
-            "      Set-Content 'C:\\Users\\Public\\savefail.count' `$c",
-            "      Write-Host ('SAVE FAILED ' + `$c + ' cycles in a row')",
-            "      if (`$c -ge 3) {",
-            "        ('saves have failed ' + `$c + ' cycles in a row at ' + (Get-Date -Format o)) | Set-Content (Join-Path `$work 'ALERT-save-failing.txt')",
-            "        git add -A; git commit -qm 'ALERT: saves are failing on this machine' 2>`$null; git push --force-with-lease origin HEAD:main 2>`$null",
-            "      }",
-            "    }",
-            "  }",
-            "} else {",
-            "  Set-Content 'C:\\Users\\Public\\savefail.count' 0",
-            "  @{ ok = `$true; at = (Get-Date).ToString('o'); machine = `$env:COMPUTERNAME } | ConvertTo-Json -Compress | Set-Content (Join-Path `$work 'save-status.json') -Encoding UTF8",
-            "  git add -A; git commit -qm ('save ok ' + (Get-Date -Format o)) 2>`$null; git push origin HEAD:main 2>`$null",
-            "}",
+            "`$sp = Join-Path `$work 'tools\\save-push.ps1'",
+            "if (Test-Path `$sp) { & powershell -NoProfile -ExecutionPolicy Bypass -File `$sp -Work `$work }"
           )
           Set-Content -Path 'C:\Users\Public\autosave.ps1' -Value $lines -Encoding UTF8
           $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\autosave.ps1'
