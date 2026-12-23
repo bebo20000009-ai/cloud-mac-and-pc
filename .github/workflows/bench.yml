@@ -1,0 +1,81 @@
+name: bench-autosave
+
+# Measures what one autosave cycle costs with a big file sitting in
+# Downloads, before and after the change. Its autosave never writes to the
+# repo because this machine is not the one holding the name.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "how long to keep the machine"
+        required: true
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - name: Set up a work tree
+        shell: pwsh
+        run: |
+          $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
+          git clone --quiet $url C:\Users\desk\cloudwork
+          git -C C:\Users\desk\cloudwork config user.email "desk@cloud-desktop.local"
+          git -C C:\Users\desk\cloudwork config user.name "Cloud desktop"
+          New-Item -ItemType Directory -Force -Path C:\Users\desk\Downloads | Out-Null
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+
+      - name: Put a big file where his big file sits
+        shell: pwsh
+        run: |
+          $p = 'C:\Users\desk\Downloads\big-test.bin'
+          $fs = [IO.File]::Create($p)
+          $fs.SetLength(4GB)
+          $fs.Close()
+          $n = Get-Item $p
+          "file: $($n.Length) bytes"
+          $free = (Get-PSDrive C).Free / 1GB
+          "free_gb: $([math]::Round($free,1))"
+
+      - name: How long the old way takes (read the whole file)
+        shell: pwsh
+        run: |
+          $p = 'C:\Users\desk\Downloads\big-test.bin'
+          $t = Measure-Command { $h = (Get-FileHash -Algorithm SHA256 -Path $p).Hash }
+          "old_way_seconds: $([math]::Round($t.TotalSeconds,2))"
+          "hash: $($h.Substring(0,16))"
+          "old_way_seconds: $([math]::Round($t.TotalSeconds,2))" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: How long the new way takes (skip it without reading)
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $big = 'C:\Users\desk\cloudwork\tools\bigfiles.ps1'
+          $t = Measure-Command { & powershell -NoProfile -ExecutionPolicy Bypass -File $big -Mode save -Work 'C:\Users\desk\cloudwork' -Token $env:WORK_TOKEN -DryRun -Home 'C:\Users\desk' | Out-Host }
+          "new_way_seconds: $([math]::Round($t.TotalSeconds,2))"
+          "new_way_seconds: $([math]::Round($t.TotalSeconds,2))" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: How long the file copy part takes with the new exclusions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\Users\desk\Downloads\Temp | Out-Null
+          $fs = [IO.File]::Create('C:\Users\desk\Downloads\Temp\junk.tmp'); $fs.SetLength(2GB); $fs.Close()
+          $t = Measure-Command {
+            robocopy 'C:\Users\desk\Downloads' 'C:\Users\desk\cloudwork\Downloads' /MIR /R:0 /W:0 /XD .git Temp tmp AppData /XF *.iso *.rar *.7z *.dmg /MAX:94371840 /NFL /NDL /NJH /NJS /NP | Out-Null
+          }
+          "copy_cycle_seconds: $([math]::Round($t.TotalSeconds,2))"
+          "copy_cycle_seconds: $([math]::Round($t.TotalSeconds,2))" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep the machine for a moment
+        shell: pwsh
+        run: Start-Sleep -Seconds ([int]$env:SESSION_MINUTES * 60)
+        env:
+          SESSION_MINUTES: ${{ inputs.minutes }}
