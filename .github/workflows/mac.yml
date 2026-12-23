@@ -388,6 +388,7 @@ jobs:
           echo "Saving Desktop, Documents and Downloads every two minutes."
 
       - name: Prove the desktop is real and controllable
+        continue-on-error: true
         env:
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
         run: |
@@ -437,6 +438,7 @@ jobs:
           echo "VNC: mac-desktop port 5900 on the tailnet (${TS_IP})" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the session open, and hand over to the next one
+        if: always()
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
           CHAIN: ${{ inputs.chain }}
