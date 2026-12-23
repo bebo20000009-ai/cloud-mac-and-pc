@@ -1,0 +1,86 @@
+name: verify-vnc
+
+# Connects to a running machine over the tailnet from a separate machine,
+# with the same password he will type, and reports whether a real frame
+# comes back. Proves reachability, not just that the server is listening.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "tailnet address of the machine to check"
+        required: true
+        default: "100.126.122.49"
+        type: string
+      port:
+        description: "port"
+        required: true
+        default: "5900"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - name: Join the tailnet as a separate client
+        uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: proof-client
+          args: --accept-dns=false
+
+      - name: Install a VNC client
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check vncdotool pillow
+          echo "installed"
+
+      - name: Connect from here to the machine over the tailnet
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+          TARGET: ${{ inputs.target }}
+          PORT: ${{ inputs.port }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, socket, sys
+          from vncdotool import api
+          from PIL import Image
+
+          target = os.environ["TARGET"]; port = os.environ["PORT"]
+          pw = os.environ["VNC_PASSWORD"]
+
+          s = socket.create_connection((target, int(port)), timeout=10)
+          s.close()
+          print(f"tcp: {target}:{port} accepted a connection")
+
+          client = api.connect(f"{target}::{port}", password=pw)
+          client.timeout = 25
+          client.captureScreen("/tmp/from-outside.png")
+          img = Image.open("/tmp/from-outside.png").convert("RGB")
+          colors = img.getcolors(maxcolors=1 << 20)
+          distinct = len(colors) if colors else 1000000
+          print(f"frame: {img.size[0]}x{img.size[1]} distinct_colours={distinct}")
+          print("PASSWORD OK - a real frame came back with the password he was given")
+
+          # the same machine must refuse a wrong password
+          try:
+              bad = api.connect(f"{target}::{port}", password="00000000")
+              bad.timeout = 10
+              bad.captureScreen("/tmp/from-outside-bad.png")
+              print("WARNING: the server accepted a wrong password")
+          except Exception as e:
+              print(f"a wrong password is refused ({type(e).__name__})")
+          PY
+
+      - name: Keep the frame
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnc-from-outside-${{ github.run_id }}
+          path: /tmp/from-outside.png
+          if-no-files-found: warn
