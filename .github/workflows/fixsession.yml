@@ -1,0 +1,72 @@
+name: fixsession
+
+# One job: reset the Remote Desktop session on bebu so his client gets a
+# fresh screen. Does not touch the machine's name, does not reboot it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "tailnet name of his machine"
+        required: true
+        default: "bebu"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fix:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - name: Join the tailnet as a helper, never as his machine
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=test-1 --unattended
+          Start-Sleep -Seconds 5
+          & $ts status
+
+      - name: Look at his sessions from here
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          Write-Host "sessions on $($env:TARGET):"
+          quser /server:$env:TARGET 2>&1 | Out-String | Write-Host
+          qwinsta /server:$env:TARGET 2>&1 | Out-String | Write-Host
+          Write-Host "port 3389: $((Test-NetConnection -ComputerName $env:TARGET -Port 3389 -WarningAction SilentlyContinue).TcpTestSucceeded)"
+
+      - name: Log the stuck session off, then leave him a clean one
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          $lines = quser /server:$env:TARGET 2>&1 | Out-String
+          Write-Host $lines
+          $ids = @()
+          foreach ($l in ($lines -split "`n")) {
+            if ($l -match '^\s*\S+\s+(\S+)\s+(\d+)\s+') { $ids += $matches[2] }
+          }
+          Write-Host "session ids found: $($ids -join ',')"
+          foreach ($id in $ids) {
+            Write-Host "logging off session $id"
+            logoff $id /server:$env:TARGET 2>&1 | Out-String | Write-Host
+          }
+          Start-Sleep -Seconds 10
+          Write-Host "sessions after:"
+          quser /server:$env:TARGET 2>&1 | Out-String | Write-Host
+
+      - name: Report what is left
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          qwinsta /server:$env:TARGET 2>&1 | Out-String | Write-Host
+          "done" | Out-File -Append $env:GITHUB_STEP_SUMMARY
