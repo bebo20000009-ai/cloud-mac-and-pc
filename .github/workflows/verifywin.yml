@@ -1,8 +1,7 @@
 name: verify-vnc-windows
 
-# Same check as verify-vnc but from a Windows machine, because the macOS
-# queue can sit for a long time. Connects over the tailnet with the password
-# he will type and saves the frame it gets back.
+# Same check from a Windows machine, because the macOS queue can sit a long
+# time. Connects over the tailnet with the password he will type.
 
 on:
   workflow_dispatch:
@@ -49,31 +48,10 @@ jobs:
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
           TARGET: ${{ inputs.target }}
           PORT: ${{ inputs.port }}
+          FRAME: C:\frame.png
+          FRAME_BAD: C:\frame-bad.png
         run: |
-          @'
-import os, socket
-from vncdotool import api
-from PIL import Image
-
-target = os.environ["TARGET"]; port = os.environ["PORT"]; pw = os.environ["VNC_PASSWORD"]
-s = socket.create_connection((target, int(port)), timeout=10); s.close()
-print("tcp: %s:%s accepted a connection" % (target, port))
-
-client = api.connect("%s::%s" % (target, port), password=pw)
-client.timeout = 30
-client.captureScreen(r"C:\frame.png")
-img = Image.open(r"C:\frame.png").convert("RGB")
-colors = img.getcolors(maxcolors=1 << 20)
-print("frame: %dx%d distinct_colours=%d" % (img.size[0], img.size[1], len(colors) if colors else 1000000))
-print("PASSWORD OK - a real frame came back with the password he was given")
-try:
-    bad = api.connect("%s::%s" % (target, port), password="00000000")
-    bad.timeout = 10
-    bad.captureScreen(r"C:\frame-bad.png")
-    print("WARNING: the server accepted a wrong password")
-except Exception as e:
-    print("a wrong password is refused (%s)" % type(e).__name__)
-'@ | Out-File -FilePath C:\check.py -Encoding utf8
+          [IO.File]::WriteAllBytes('C:\check.py', [Convert]::FromBase64String('aW1wb3J0IG9zLCBzb2NrZXQKZnJvbSB2bmNkb3Rvb2wgaW1wb3J0IGFwaQpmcm9tIFBJTCBpbXBvcnQgSW1hZ2UKCnRhcmdldCA9IG9zLmVudmlyb25bIlRBUkdFVCJdOyBwb3J0ID0gb3MuZW52aXJvblsiUE9SVCJdOyBwdyA9IG9zLmVudmlyb25bIlZOQ19QQVNTV09SRCJdCnMgPSBzb2NrZXQuY3JlYXRlX2Nvbm5lY3Rpb24oKHRhcmdldCwgaW50KHBvcnQpKSwgdGltZW91dD0xMCk7IHMuY2xvc2UoKQpwcmludCgidGNwOiAlczolcyBhY2NlcHRlZCBhIGNvbm5lY3Rpb24iICUgKHRhcmdldCwgcG9ydCkpCgpjbGllbnQgPSBhcGkuY29ubmVjdCgiJXM6OiVzIiAlICh0YXJnZXQsIHBvcnQpLCBwYXNzd29yZD1wdykKY2xpZW50LnRpbWVvdXQgPSAzMApjbGllbnQuY2FwdHVyZVNjcmVlbihvcy5lbnZpcm9uLmdldCgiRlJBTUUiLCAiL3RtcC9mcmFtZS5wbmciKSkKaW1nID0gSW1hZ2Uub3Blbihvcy5lbnZpcm9uLmdldCgiRlJBTUUiLCAiL3RtcC9mcmFtZS5wbmciKSkuY29udmVydCgiUkdCIikKY29sb3JzID0gaW1nLmdldGNvbG9ycyhtYXhjb2xvcnM9MSA8PCAyMCkKcHJpbnQoImZyYW1lOiAlZHglZCBkaXN0aW5jdF9jb2xvdXJzPSVkIiAlIChpbWcuc2l6ZVswXSwgaW1nLnNpemVbMV0sIGxlbihjb2xvcnMpIGlmIGNvbG9ycyBlbHNlIDEwMDAwMDApKQpwcmludCgiUEFTU1dPUkQgT0sgLSBhIHJlYWwgZnJhbWUgY2FtZSBiYWNrIHdpdGggdGhlIHBhc3N3b3JkIGhlIHdhcyBnaXZlbiIpCnRyeToKICAgIGJhZCA9IGFwaS5jb25uZWN0KCIlczo6JXMiICUgKHRhcmdldCwgcG9ydCksIHBhc3N3b3JkPSIwMDAwMDAwMCIpCiAgICBiYWQudGltZW91dCA9IDEwCiAgICBiYWQuY2FwdHVyZVNjcmVlbihvcy5lbnZpcm9uLmdldCgiRlJBTUVfQkFEIiwgIi90bXAvZnJhbWUtYmFkLnBuZyIpKQogICAgcHJpbnQoIldBUk5JTkc6IHRoZSBzZXJ2ZXIgYWNjZXB0ZWQgYSB3cm9uZyBwYXNzd29yZCIpCmV4Y2VwdCBFeGNlcHRpb24gYXMgZToKICAgIHByaW50KCJhIHdyb25nIHBhc3N3b3JkIGlzIHJlZnVzZWQgKCVzKSIgJSB0eXBlKGUpLl9fbmFtZV9fKQo='))
           python C:\check.py
 
       - name: Keep the frame
