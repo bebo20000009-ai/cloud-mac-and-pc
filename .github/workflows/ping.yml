@@ -2,7 +2,15 @@ name: ping
 on:
   workflow_dispatch:
 jobs:
-  ping:
+  u:
     runs-on: ubuntu-22.04
     steps:
-      - run: echo hello; uname -a
+      - run: echo ubuntu ok
+  m14:
+    runs-on: macos-14
+    steps:
+      - run: echo mac14 ok; sw_vers; uname -m
+  m15:
+    runs-on: macos-15
+    steps:
+      - run: echo mac15 ok; sw_vers; uname -m
