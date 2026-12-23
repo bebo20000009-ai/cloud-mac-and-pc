@@ -1,4 +1,4 @@
-name: win-desktop
+name: bebu
 
 # Starts a real Windows machine on a GitHub-hosted runner, turns Remote
 # Desktop on, and keeps it reachable on the tailnet for a few hours.
@@ -18,6 +18,11 @@ on:
         description: "Start the next session automatically ten minutes before this one ends"
         required: true
         default: "yes"
+        type: string
+      force_save:
+        description: "yes only for a save test: save even if this machine is not the one holding the name"
+        required: false
+        default: "no"
         type: string
       image:
         description: "Runner image: windows-11-arm (Windows 11) or windows-2022"
@@ -148,8 +153,8 @@ jobs:
           "RESTORE_SECONDS=$seconds" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "### Everything was back on this machine in $seconds seconds" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           New-Item -ItemType Directory -Force -Path "$work\handover" | Out-Null
-          @{ state = 'restored'; restore_seconds = $seconds; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\win-desktop.json" -Encoding UTF8
-          git -C $work add handover/win-desktop.json
+          @{ state = 'restored'; restore_seconds = $seconds; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu.json" -Encoding UTF8
+          git -C $work add handover/bebu.json
           git -C $work commit -qm "handover: windows restored in $seconds s" 2>$null
           git -C $work pull --rebase --quiet origin main 2>$null
           git -C $work push --quiet origin HEAD:main 2>$null
@@ -197,7 +202,7 @@ jobs:
             "`$env:WORK_TOKEN = '${{ secrets.WORK_TOKEN }}'",
             "`$n = ''",
             "try { `$n = ((& 'C:\Program Files\Tailscale\tailscale.exe' status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0] } catch { }",
-            "if (`$n -notlike 'win-desktop*' -or `$n -like '*-next' -or `$n -like '*-retired') { exit 0 }",
+            "if ('${{ inputs.force_save }}' -ne 'yes' -and (`$n -notlike 'bebu*' -or `$n -like '*-next' -or `$n -like '*-retired')) { exit 0 }",
             "`$big = Join-Path `$work 'tools\bigfiles.ps1'",
             "if (Test-Path `$big) { `$stamp = 'C:\\Users\\Public\\bigfiles.last'; `$due = `$true; if (Test-Path `$stamp) { `$due = ((Get-Date) - (Get-Item `$stamp).LastWriteTime).TotalMinutes -ge 30 }; if (`$due) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$big -Mode save -Work `$work -Token `$env:WORK_TOKEN | Out-Null; Set-Content `$stamp (Get-Date) } catch { } } }",
             "`$chrome = Join-Path `$work 'tools\chrome-profile.ps1'",
@@ -205,8 +210,31 @@ jobs:
             "Set-Location `$work",
             "git add -A",
             "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
-            "git pull --rebase -q origin main 2>`$null",
-            "git push -q origin HEAD:main 2>`$null"
+            "`$out = (git push origin HEAD:main 2>&1 | Out-String)",
+            "if (`$LASTEXITCODE -ne 0) {",
+            "  Write-Host ('PUSH FAILED: ' + `$out)",
+            "  git pull --rebase origin main 2>&1 | Out-Null",
+            "  `$out = (git push origin HEAD:main 2>&1 | Out-String)",
+            "  if (`$LASTEXITCODE -ne 0) {",
+            "    Write-Host ('PUSH FAILED after rebase: ' + `$out)",
+            "    git push --force-with-lease origin HEAD:main 2>&1 | Out-Null",
+            "    if (`$LASTEXITCODE -ne 0) {",
+            "      `$c = 0",
+            "      if (Test-Path 'C:\\Users\\Public\\savefail.count') { `$c = [int](Get-Content 'C:\\Users\\Public\\savefail.count') }",
+            "      `$c = `$c + 1",
+            "      Set-Content 'C:\\Users\\Public\\savefail.count' `$c",
+            "      Write-Host ('SAVE FAILED ' + `$c + ' cycles in a row')",
+            "      if (`$c -ge 3) {",
+            "        ('saves have failed ' + `$c + ' cycles in a row at ' + (Get-Date -Format o)) | Set-Content (Join-Path `$work 'ALERT-save-failing.txt')",
+            "        git add -A; git commit -qm 'ALERT: saves are failing on this machine' 2>`$null; git push --force-with-lease origin HEAD:main 2>`$null",
+            "      }",
+            "    }",
+            "  }",
+            "} else {",
+            "  Set-Content 'C:\\Users\\Public\\savefail.count' 0",
+            "  @{ ok = `$true; at = (Get-Date).ToString('o'); machine = `$env:COMPUTERNAME } | ConvertTo-Json -Compress | Set-Content (Join-Path `$work 'save-status.json') -Encoding UTF8",
+            "  git add -A; git commit -qm ('save ok ' + (Get-Date -Format o)) 2>`$null; git push origin HEAD:main 2>`$null",
+            "}",
           )
           Set-Content -Path 'C:\Users\Public\autosave.ps1' -Value $lines -Encoding UTF8
           $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\autosave.ps1'
@@ -224,7 +252,7 @@ jobs:
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
           $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
           foreach ($d in $devices) {
-            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("win-desktop")) { continue }
+            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebu")) { continue }
             $stale = $true
             if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-10) } catch { $stale = $true } }
             if ($stale) {
@@ -234,7 +262,7 @@ jobs:
               } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
             }
           }
-          Write-Host "This machine joins as win-desktop-next and takes the real name when the old one lets go."
+          Write-Host "This machine joins as bebu-next and takes the real name when the old one lets go."
 
       - name: Join the tailnet
         shell: pwsh
@@ -246,7 +274,7 @@ jobs:
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
           Start-Sleep -Seconds 5
-          & $ts up --authkey=$env:TS_AUTHKEY --hostname=win-desktop-next --unattended --accept-routes
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebu-next --unattended --accept-routes
           $ip = $null
           for ($i = 0; $i -lt 30; $i++) {
             $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -255,9 +283,9 @@ jobs:
           }
           if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "On the tailnet as win-desktop-next ($ip) for now."
+          "On the tailnet as bebu-next ($ip) for now."
 
-      - name: Take the name win-desktop once the old machine lets go
+      - name: Take the name bebu once the old machine lets go
         shell: pwsh
         env:
           TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
@@ -271,11 +299,11 @@ jobs:
             try {
               $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
               foreach ($d in $devices) {
-                if ($d.hostname -eq 'win-desktop' -and ($d.addresses -notcontains $mine)) { $taken = $true }
+                if ($d.hostname -eq 'bebu' -and ($d.addresses -notcontains $mine)) { $taken = $true }
               }
             } catch { Write-Host "could not read the tailnet: $($_.Exception.Message)" }
             if (-not $taken) { break }
-            Write-Host "win-desktop is still in use; waiting for the old machine to let go"
+            Write-Host "bebu is still in use; waiting for the old machine to let go"
             Start-Sleep -Seconds 20
           }
           # Never take the name away from a machine that is still serving.
@@ -283,23 +311,23 @@ jobs:
           try {
             $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
             foreach ($d in $devices) {
-              if ($d.hostname -eq 'win-desktop' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
+              if ($d.hostname -eq 'bebu' -and ($d.addresses -notcontains $mine)) { $stillTaken = $true }
             }
           } catch { }
           if ($stillTaken) {
-            Write-Host "win-desktop is still in use by another machine; staying on win-desktop-next."
+            Write-Host "bebu is still in use by another machine; staying on bebu-next."
             $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
           } else {
-            & $ts set --hostname=win-desktop 2>$null
-            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=win-desktop --unattended --accept-routes }
+            & $ts set --hostname=bebu 2>$null
+            if ($LASTEXITCODE -ne 0) { & $ts up --hostname=bebu --unattended --accept-routes }
             Start-Sleep -Seconds 5
             $name = ((& $ts status --json | ConvertFrom-Json).Self.DNSName -split '\.')[0]
           }
           Write-Host "the tailnet now calls this machine $name"
           $work = "C:\Users\desk\cloudwork"
           $secs = if ($env:RESTORE_SECONDS) { [int]$env:RESTORE_SECONDS } else { 0 }
-          @{ state = 'ready'; restore_seconds = $secs; name = $name; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\win-desktop.json" -Encoding UTF8
-          git -C $work add handover/win-desktop.json
+          @{ state = 'ready'; restore_seconds = $secs; name = $name; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu.json" -Encoding UTF8
+          git -C $work add handover/bebu.json
           git -C $work commit -qm "handover: windows is serving as $name" 2>$null
           git -C $work pull --rebase --quiet origin main 2>$null
           git -C $work push --quiet origin HEAD:main 2>$null
@@ -336,7 +364,7 @@ jobs:
             Write-Warning "No RemoteInteractive logon recorded yet."
           }
           echo "### Windows desktop is up" >> $env:GITHUB_STEP_SUMMARY
-          echo "RDP: win-desktop port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
+          echo "RDP: bebu port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Final save
         if: always()
@@ -374,7 +402,7 @@ jobs:
           function Get-State {
             git -C $work fetch --quiet origin main 2>$null
             try {
-              $raw = git -C $work show origin/main:handover/win-desktop.json 2>$null
+              $raw = git -C $work show origin/main:handover/bebu.json 2>$null
               if ($raw) { return ($raw | ConvertFrom-Json).state } else { return "" }
             } catch { return "" }
           }
@@ -389,16 +417,16 @@ jobs:
             Write-Host "The next machine has everything back. Letting go of the name."
             $ts = "C:\Program Files\Tailscale\tailscale.exe"
             if (Test-Path $ts) {
-              & $ts set --hostname=win-desktop-retired 2>$null
-              if ($LASTEXITCODE -ne 0) { & $ts up --hostname=win-desktop-retired --unattended --accept-routes 2>$null | Out-Null }
+              & $ts set --hostname=bebu-retired 2>$null
+              if ($LASTEXITCODE -ne 0) { & $ts up --hostname=bebu-retired --unattended --accept-routes 2>$null | Out-Null }
             }
             New-Item -ItemType Directory -Force -Path "$work\handover" | Out-Null
-            @{ state = 'name_free'; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\win-desktop-old.json" -Encoding UTF8
-            git -C $work add handover/win-desktop-old.json
+            @{ state = 'name_free'; ts = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress | Set-Content "$work\handover\bebu-old.json" -Encoding UTF8
+            git -C $work add handover/bebu-old.json
             git -C $work commit -qm "handover: name freed" 2>$null
             git -C $work push --quiet origin HEAD:main 2>$null
             for ($i = 0; $i -lt 20; $i++) {
-              if ((Get-State) -eq 'ready') { Write-Host "The next machine is serving as win-desktop."; break }
+              if ((Get-State) -eq 'ready') { Write-Host "The next machine is serving as bebu."; break }
               Start-Sleep -Seconds 15
             }
           } else {
