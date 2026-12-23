@@ -66,38 +66,22 @@ jobs:
           echo "swift: $(swift --version 2>/dev/null | head -1 || echo none)"
 
       - name: Join the tailnet
-        env:
-          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: mac-desktop
+
+      - name: Tailnet address
         run: |
           set -euo pipefail
-          if [ -z "${TS_AUTHKEY:-}" ]; then
-            echo "The TS_AUTHKEY repository secret is not set." >&2
-            exit 1
-          fi
-          brew install tailscale
-          TS_BIN="/opt/homebrew/bin/tailscale"
-          TS_DAEMON="/opt/homebrew/bin/tailscaled"
-          [ -x "$TS_BIN" ] || TS_BIN="$(command -v tailscale)"
-          [ -x "$TS_DAEMON" ] || TS_DAEMON="$(command -v tailscaled)"
-          sudo mkdir -p /var/lib/tailscale /var/run/tailscale
-          sudo "$TS_DAEMON" \
-            --state=/var/lib/tailscale/tailscaled.state \
-            --socket=/var/run/tailscale/tailscaled.sock > /tmp/tailscaled.log 2>&1 &
           for _ in $(seq 1 30); do
-            sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock status >/dev/null 2>&1 && break
-            sleep 1
-          done
-          sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock up \
-            --authkey="${TS_AUTHKEY}" \
-            --hostname=mac-desktop
-          for _ in $(seq 1 30); do
-            TS_IP=$(sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -n 1 || true)
+            TS_IP=$(tailscale ip -4 2>/dev/null | head -n 1 || true)
             [ -n "${TS_IP:-}" ] && break
             sleep 1
           done
           if [ -z "${TS_IP:-}" ]; then
             echo "No tailnet address was assigned." >&2
-            sudo "$TS_BIN" --socket=/var/run/tailscale/tailscaled.sock status >&2 || true
+            tailscale status >&2 || true
             exit 1
           fi
           echo "TS_IP=$TS_IP" >> "$GITHUB_ENV"
