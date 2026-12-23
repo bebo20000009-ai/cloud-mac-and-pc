@@ -109,6 +109,10 @@ jobs:
               Write-Host "restored $d"
             }
           }
+          $chromeHelper = Join-Path $work 'tools\chrome-profile.ps1'
+          if (Test-Path $chromeHelper) {
+            try { & powershell -NoProfile -ExecutionPolicy Bypass -File $chromeHelper -Mode restore -Work $work -Home 'C:\Users\desk' } catch { Write-Host "chrome profile restore had a problem: $($_.Exception.Message)" }
+          }
           $bigRestore = Join-Path $work 'tools\bigfiles.ps1'
           if (Test-Path $bigRestore) {
             Write-Host "putting back the big files"
@@ -151,6 +155,14 @@ jobs:
           git -C $work push --quiet origin HEAD:main 2>$null
           Write-Host "Restore took $seconds seconds."
 
+      - name: Open Chrome and check his profile
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $work = "C:\Users\desk\cloudwork"
+          $helper = Join-Path $work 'tools\chrome-profile.ps1'
+          if (Test-Path $helper) { & powershell -NoProfile -ExecutionPolicy Bypass -File $helper -Mode check -Work $work -Home 'C:\Users\desk' } else { Write-Host "no profile helper in the repo yet" }
+
       - name: Save his whole desktop, documents and downloads
         shell: pwsh
         env:
@@ -184,6 +196,8 @@ jobs:
             "`$env:WORK_TOKEN = '${{ secrets.WORK_TOKEN }}'",
             "`$big = Join-Path `$work 'tools\bigfiles.ps1'",
             "if (Test-Path `$big) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$big -Mode save -Work `$work -Token `$env:WORK_TOKEN | Out-Null } catch { } }",
+            "`$chrome = Join-Path `$work 'tools\chrome-profile.ps1'",
+            "if (Test-Path `$chrome) { try { & powershell -NoProfile -ExecutionPolicy Bypass -File `$chrome -Mode save -Work `$work -Home 'C:\Users\desk' | Out-Null } catch { } }",
             "Set-Location `$work",
             "git add -A",
             "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
