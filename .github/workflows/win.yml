@@ -90,36 +90,33 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
-      - name: Give him a folder that survives the session
+      - name: Save his whole desktop, documents and downloads
         shell: pwsh
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
-          if (-not $env:WORK_TOKEN) { Write-Host "WORK_TOKEN secret is not set; no saved folder this session."; exit 0 }
+          if (-not $env:WORK_TOKEN) { Write-Host "WORK_TOKEN secret is not set; nothing will be saved this session."; exit 0 }
           Write-Host "::add-mask::$env:WORK_TOKEN"
-          $work = "C:\Users\desk\Desktop\work"
+          $work = "C:\Users\desk\cloudwork"
           $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
-          New-Item -ItemType Directory -Force -Path "C:\Users\desk\Desktop" | Out-Null
           if (Test-Path "$work\.git") {
             git -C $work remote set-url origin $url
             git -C $work pull --quiet origin main 2>$null
-          } elseif (Test-Path $work) {
-            git -C $work init -q
-            git -C $work remote add origin $url 2>$null
-            git -C $work fetch -q origin main 2>$null
-            git -C $work checkout -q -B main 2>$null
           } else {
             git clone --quiet $url $work
+            if (-not (Test-Path "$work\.git")) { New-Item -ItemType Directory -Force -Path $work | Out-Null; git -C $work init -q; git -C $work remote add origin $url }
           }
           git -C $work config user.email "desk@cloud-desktop.local"
           git -C $work config user.name "Cloud desktop"
-          Set-Content -Path "$work\README-session.txt" -Value "This folder is saved to GitHub every two minutes. Machine: win-desktop"
-          git -C $work add -A
-          git -C $work commit -qm "session start" 2>$null
-          git -C $work push -q origin HEAD:main 2>$null
-          icacls "C:\Users\desk" /grant "desk:(OI)(CI)F" /T /Q | Out-Null
           $lines = @(
-            "Set-Location 'C:\Users\desk\Desktop\work'",
+            "$work = 'C:\Users\desk\cloudwork'",
+            "foreach (`$d in 'Desktop','Documents','Downloads') {",
+            "  `$src = Join-Path 'C:\Users\desk' `$d",
+            "  if (Test-Path `$src) {",
+            "    robocopy `$src (Join-Path `$work `$d) /MIR /R:0 /W:0 /XD .git /MAX:94371840 /NFL /NDL /NJH /NJS /NP | Out-Null",
+            "  }",
+            "}",
+            "Set-Location `$work",
             "git add -A",
             "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
             "git push -q origin HEAD:main 2>`$null"
@@ -129,25 +126,7 @@ jobs:
           $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 6)
           $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
           Register-ScheduledTask -TaskName 'autosave' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
-          Write-Host "Work folder ready at C:\Users\desk\Desktop\work, autosaving every two minutes."
-
-      - name: Free up the machine's name
-        shell: pwsh
-        env:
-          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
-        run: |
-          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up as win-desktop-1."; exit 0 }
-          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
-          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
-          foreach ($d in $devices) {
-            if ($d.hostname -eq "win-desktop") {
-              try {
-                Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h
-                Write-Host "removed old node $($d.id)"
-              } catch { Write-Host "could not remove $($d.id): $($_.Exception.Message)" }
-            }
-          }
-          Write-Host "Name win-desktop is free."
+          Write-Host "Saving Desktop, Documents and Downloads every two minutes."
 
       - name: Join the tailnet
         shell: pwsh
@@ -208,7 +187,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $work = "C:\Users\desk\Desktop\work"
+          $work = "C:\Users\desk\cloudwork"
           if (Test-Path $work) {
             git -C $work add -A
             git -C $work commit -qm "final save" 2>$null
