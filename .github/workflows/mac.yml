@@ -178,6 +178,34 @@ jobs:
             osascript -e "tell application \"Finder\" to set desktop picture to POSIX file \"$PIC\""
           echo "Wallpaper set to $(basename "$PIC")."
 
+      - name: Give him a folder that survives the session
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORK_TOKEN:-}" ]; then
+            echo "The WORK_TOKEN secret is not set; the session will not have a saved folder."
+            exit 0
+          fi
+          echo "::add-mask::${WORK_TOKEN}"
+          WORK="$HOME/Desktop/work"
+          URL="https://x-access-token:${WORK_TOKEN}@github.com/bebo20000009-ai/desk-work.git"
+          if [ -d "$WORK/.git" ]; then
+            cd "$WORK"; git remote set-url origin "$URL"; git pull --quiet origin main || true
+          else
+            git clone --quiet "$URL" "$WORK" || { mkdir -p "$WORK"; cd "$WORK"; git init -q; git remote add origin "$URL"; }
+          fi
+          cd "$WORK"
+          git config user.email "desk@cloud-desktop.local"
+          git config user.name "Cloud desktop"
+          printf 'This folder is saved to GitHub every two minutes.\nMachine: mac-desktop\nSession started: %s\n' "$(date -u)" > README-session.txt
+          git add -A && git commit -qm "session start" || true
+          git push -q origin HEAD:main || true
+          printf '#!/bin/bash\ncd "$HOME/Desktop/work" || exit 0\nwhile true; do\n  sleep 120\n  git add -A\n  git commit -qm "autosave $(date -u +%%FT%%TZ)" || true\n  git push -q origin HEAD:main || true\ndone\n' > "$HOME/autosave.sh"
+          chmod +x "$HOME/autosave.sh"
+          nohup "$HOME/autosave.sh" > "$HOME/autosave.log" 2>&1 &
+          echo "Work folder ready at ~/Desktop/work, autosaving every two minutes."
+
       - name: Prove the desktop is real and controllable
         env:
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
@@ -232,6 +260,15 @@ jobs:
           echo "Session open for ${SESSION_MINUTES} minutes. Cancel the run to end it early."
           for _ in $(seq 1 "${SESSION_MINUTES}"); do sleep 60; done
           echo "Session time is up."
+
+      - name: Final save
+        if: always()
+        run: |
+          cd "$HOME/Desktop/work" 2>/dev/null || exit 0
+          git add -A
+          git commit -qm "final save $(date -u +%FT%TZ)" || true
+          git push -q origin HEAD:main || true
+          echo "Final save done."
 
       - name: Save the proof
         if: always()
