@@ -1,0 +1,12 @@
+name: pingmac
+on:
+  workflow_dispatch:
+jobs:
+  mi:
+    runs-on: macos-15-intel
+    steps:
+      - run: echo intel ok
+  ml:
+    runs-on: macos-latest
+    steps:
+      - run: echo latest ok
