@@ -85,6 +85,47 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
+      - name: Give him a folder that survives the session
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          if (-not $env:WORK_TOKEN) { Write-Host "WORK_TOKEN secret is not set; no saved folder this session."; exit 0 }
+          Write-Host "::add-mask::$env:WORK_TOKEN"
+          $work = "C:\Users\desk\Desktop\work"
+          $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
+          New-Item -ItemType Directory -Force -Path "C:\Users\desk\Desktop" | Out-Null
+          if (Test-Path "$work\.git") {
+            git -C $work remote set-url origin $url
+            git -C $work pull --quiet origin main 2>$null
+          } elseif (Test-Path $work) {
+            git -C $work init -q
+            git -C $work remote add origin $url 2>$null
+            git -C $work fetch -q origin main 2>$null
+            git -C $work checkout -q -B main 2>$null
+          } else {
+            git clone --quiet $url $work
+          }
+          git -C $work config user.email "desk@cloud-desktop.local"
+          git -C $work config user.name "Cloud desktop"
+          Set-Content -Path "$work\README-session.txt" -Value "This folder is saved to GitHub every two minutes. Machine: win-desktop"
+          git -C $work add -A
+          git -C $work commit -qm "session start" 2>$null
+          git -C $work push -q origin HEAD:main 2>$null
+          icacls "C:\Users\desk" /grant "desk:(OI)(CI)F" /T /Q | Out-Null
+          $lines = @(
+            "Set-Location 'C:\Users\desk\Desktop\work'",
+            "git add -A",
+            "git commit -qm ('autosave ' + (Get-Date -Format o)) 2>`$null",
+            "git push -q origin HEAD:main 2>`$null"
+          )
+          Set-Content -Path 'C:\Users\Public\autosave.ps1' -Value $lines -Encoding UTF8
+          $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\autosave.ps1'
+          $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 6)
+          $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+          Register-ScheduledTask -TaskName 'autosave' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+          Write-Host "Work folder ready at C:\Users\desk\Desktop\work, autosaving every two minutes."
+
       - name: Join the tailnet
         shell: pwsh
         env:
@@ -139,6 +180,18 @@ jobs:
           }
           echo "### Windows desktop is up" >> $env:GITHUB_STEP_SUMMARY
           echo "RDP: win-desktop port 3389 on the tailnet ($ip), user desk" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Final save
+        if: always()
+        shell: pwsh
+        run: |
+          $work = "C:\Users\desk\Desktop\work"
+          if (Test-Path $work) {
+            git -C $work add -A
+            git -C $work commit -qm "final save" 2>$null
+            git -C $work push -q origin HEAD:main 2>$null
+            Write-Host "Final save done."
+          }
 
       - name: Keep the session open
         shell: pwsh
