@@ -1,0 +1,121 @@
+name: capture-final
+run-name: final desktop and start dump
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grab:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Close the first-logon proxy and set 1920x1080
+        shell: pwsh
+        run: |
+          $code = @'
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public class W {
+            [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string win);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+            [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
+            public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName;
+              public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+              public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+              public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+              public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;
+              public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+            }
+            [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static string CloseOobe() {
+              IntPtr h = FindWindow("Shell_OOBEProxy", null);
+              if (h == IntPtr.Zero) return "no Shell_OOBEProxy window";
+              PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+              return "posted WM_CLOSE to Shell_OOBEProxy";
+            }
+            public static string WinKey() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); return "win key sent"; }
+            public static string Set(int w, int h) {
+              DEVMODE dm = new DEVMODE();
+              dm.dmDeviceName = new string(new char[32]);
+              dm.dmFormName = new string(new char[32]);
+              dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+              for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
+                if (dm.dmPelsWidth == w && dm.dmPelsHeight == h) {
+                  dm.dmFields = 0x80000 | 0x100000;
+                  return "set " + w + "x" + h + " result=" + ChangeDisplaySettings(ref dm, 0);
+                }
+              }
+              return "no " + w + "x" + h;
+            }
+          }
+          '@
+          Add-Type -TypeDefinition $code -Language CSharp
+          [W]::Set(1920,1080) | Write-Host
+          Start-Sleep -Seconds 2
+          [W]::CloseOobe() | Write-Host
+          Start-Sleep -Seconds 4
+          Get-Process | Where-Object { $_.Name -match 'CloudExperienceHost|UserOOBE|FirstLogon' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 6
+          [W]::WinKey() | Write-Host
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+          New-Item -ItemType Directory -Force -Path C:\uia | Out-Null
+          $log = "C:\uia\start-menu.txt"
+          "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)" | Set-Content $log
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+          "top level windows: $($wins.Count)" | Add-Content $log
+          foreach ($w in $wins) { try { "{0}`t{1}`t{2}" -f $w.Current.Name, $w.Current.ClassName, $w.Current.BoundingRectangle | Add-Content $log } catch { } }
+          $start = $null
+          foreach ($w in $wins) { try { if ($w.Current.Name -match '^(Start|ابدأ)' -or ($w.Current.ClassName -match 'CoreWindow' -and $w.Current.BoundingRectangle.Width -gt 300)) { $start = $w; break } } catch { } }
+          if ($start) {
+            "start window: $($start.Current.Name) / $($start.Current.ClassName)" | Add-Content $log
+            $all = $start.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            "elements: $($all.Count)" | Add-Content $log
+            "name`tcontroltype`tx`ty`twidth`theight" | Add-Content $log
+            foreach ($e in $all) {
+              try {
+                $r = $e.Current.BoundingRectangle
+                if ($r.Width -le 0 -and $r.Height -le 0) { continue }
+                "{0}`t{1}`t{2}`t{3}`t{4}`t{5}" -f ($e.Current.Name -replace "`t",' '), $e.Current.ControlType.ProgrammaticName, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height | Add-Content $log
+              } catch { }
+            }
+          } else { "no Start window found after the win key" | Add-Content $log }
+          Get-Content $log -TotalCount 12 | Out-String | Write-Host
+
+      - name: Screenshots
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .github\scripts\nizam-capture.ps1 | Out-String | Write-Host
+          Copy-Item (Join-Path $env:TEMP 'nizam-capture\*.png') C:\uia\ -Force -ErrorAction SilentlyContinue
+          Copy-Item (Join-Path $env:TEMP 'nizam-capture\capture-log.txt') C:\uia\ -Force -ErrorAction SilentlyContinue
+          Get-ChildItem C:\uia | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+
+      - name: Upload
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $zip = "C:\final.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $z)) { choco install 7zip -y --no-progress | Out-Null }
+          if (Test-Path $z) { & $z a -tzip -mx=9 $zip C:\uia\* | Out-Null } else { Compress-Archive -Path C:\uia\* -DestinationPath $zip -Force }
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { if ($a.name -eq 'final-capture.zip') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } } }
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@$zip" "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=final-capture.zip" | Out-String | Write-Host
