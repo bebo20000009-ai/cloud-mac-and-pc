@@ -220,8 +220,8 @@ jobs:
           $bridge = Get-ChildItem "C:\Users\desk\wasit" -Directory | Select-Object -First 1
           if ($bridge) { Set-Location $bridge.FullName } else { Set-Location "C:\Users\desk\wasit" }
           $log = "C:\Users\desk\bridge-run.log"
-          $p = Start-Process -FilePath 'python' -ArgumentList 'wasit.py','run','jobs\hello.py','--timeout','600' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
-          if (-not $p.WaitForExit(900000)) { Write-Host "the job did not finish in 15 minutes; stopping it"; $p.Kill() }
+          $p = Start-Process -FilePath 'python' -ArgumentList '-u','wasit.py','run','jobs\hello.py','--timeout','900' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
+          if (-not $p.WaitForExit(1500000)) { Write-Host "the job did not finish in 25 minutes; stopping it"; $p.Kill() }
           Write-Host "--- bridge log ---"
           if (Test-Path $log) { Get-Content $log | Out-String | Write-Host }
           if (Test-Path "$log.err") {
@@ -230,7 +230,7 @@ jobs:
             if ($err -match 'Maximum batch GPU session') {
               Write-Host "kaggle already has two gpu sessions running; waiting three minutes and trying once more"
               Start-Sleep -Seconds 180
-              $p2 = Start-Process -FilePath 'python' -ArgumentList 'wasit.py','run','jobs\hello.py','--timeout','600' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
+              $p2 = Start-Process -FilePath 'python' -ArgumentList '-u','wasit.py','run','jobs\hello.py','--timeout','900' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
               if (-not $p2.WaitForExit(600000)) { $p2.Kill() }
               Get-Content $log -ErrorAction SilentlyContinue | Out-String | Write-Host
               Get-Content "$log.err" -ErrorAction SilentlyContinue | Out-String | Write-Host
@@ -245,7 +245,7 @@ jobs:
             python -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu 2>&1 | Select-Object -Last 3 | Out-String | Write-Host
           }
           $bench = "C:\Users\desk\bench-cpu.log"
-          $b = Start-Process -FilePath 'python' -ArgumentList 'bench.py','--cpu' -RedirectStandardOutput $bench -RedirectStandardError "$bench.err" -PassThru -WindowStyle Hidden
+          $b = Start-Process -FilePath 'python' -ArgumentList '-u','bench.py','--cpu' -RedirectStandardOutput $bench -RedirectStandardError "$bench.err" -PassThru -WindowStyle Hidden
           if (-not $b.WaitForExit(600000)) { Write-Host "the cpu benchmark did not finish in ten minutes"; $b.Kill() }
           Write-Host "--- this machine's own CPU numbers ---"
           if (Test-Path $bench) { Get-Content $bench | Out-String | Write-Host }
