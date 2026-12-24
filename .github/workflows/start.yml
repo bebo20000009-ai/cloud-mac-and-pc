@@ -89,10 +89,21 @@ jobs:
           $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
           Write-Host "RESTORE_SECONDS=$secs"
           Write-Host "RESTORE_MB=$mb"
+          $proof = "missing"
+          if (Test-Path 'C:\Users\desk\snapshot-proof.txt') { $proof = (Get-Content 'C:\Users\desk\snapshot-proof.txt' -Raw).Trim(); Write-Host "proof marker came back: $proof" }
+          $sz = 0
           if (Test-Path 'C:\Users\desk') {
             $sz = (Get-ChildItem 'C:\Users\desk' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
             Write-Host ("profile on disk after restore: {0} GB" -f [math]::Round($sz/1GB,2))
           }
+          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; snapshot_mb = $mb; restore_seconds = $secs; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof } | ConvertTo-Json
+          $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
+          $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+          $existing = $null
+          try { $existing = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr).sha } catch { }
+          $put = @{ message = "restore record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
+          if ($existing) { $put.sha = $existing }
+          try { Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr -Body ($put | ConvertTo-Json) | Out-Null; Write-Host "restore record written" } catch { Write-Host "could not write the restore record: $($_.Exception.Message)" }
 
       - name: Turn Remote Desktop on
         shell: pwsh
@@ -159,6 +170,26 @@ jobs:
           Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
           Write-Host "winget import started"
 
+      - name: Free up the machine's name
+        continue-on-error: true
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up with a suffix."; exit 0 }
+          $target = "${{ inputs.node_name }}"
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
+          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+          foreach ($d in $devices) {
+            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith($target.ToLower())) { continue }
+            if ($d.name -eq $target -and $d.hostname -eq $target) {
+              $stale = $true
+              if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddSeconds(-60) } catch { $stale = $true } }
+              if (-not $stale) { Write-Host "$target is still connected; leaving it"; continue }
+            }
+            try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed old node $($d.name)" } catch { Write-Host "could not remove $($d.name): $($_.Exception.Message)" }
+          }
+
       - name: Join the tailnet
         shell: pwsh
         env:
@@ -210,7 +241,7 @@ jobs:
             } catch { Write-Host "rename failed (try $try): $($_.Exception.Message)" }
             Start-Sleep -Seconds 4
           }
-          throw "could not get the tailnet name $target"
+          Write-Host "WARNING: could not get the tailnet name $target; the machine is up as $($me.name)"
 
       - name: Machine is ready
         shell: pwsh
@@ -226,6 +257,14 @@ jobs:
           Write-Host "TAILNET_IP=$ip"
           Write-Host "RDP_3389=$($probe.TcpTestSucceeded)"
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
+
+      - name: Write the proof marker
+        shell: pwsh
+        run: |
+          $marker = "C:\Users\desk\snapshot-proof.txt"
+          New-Item -ItemType Directory -Force -Path "C:\Users\desk" | Out-Null
+          Set-Content -Path $marker -Value ("run ${{ github.run_id }} on ${{ inputs.node_name }} at $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))") -Encoding utf8
+          Write-Host "marker written to $marker"
 
       - name: Keep the session open, and save a snapshot an hour before the end
         if: always()
