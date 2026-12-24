@@ -224,9 +224,26 @@ jobs:
           if (-not $p.WaitForExit(900000)) { Write-Host "the job did not finish in 15 minutes; stopping it"; $p.Kill() }
           Write-Host "--- bridge log ---"
           if (Test-Path $log) { Get-Content $log | Out-String | Write-Host }
-          if (Test-Path "$log.err") { Get-Content "$log.err" | Out-String | Write-Host }
+          if (Test-Path "$log.err") {
+            $err = Get-Content "$log.err" | Out-String
+            Write-Host $err
+            if ($err -match 'Maximum batch GPU session') {
+              Write-Host "kaggle already has two gpu sessions running; waiting three minutes and trying once more"
+              Start-Sleep -Seconds 180
+              $p2 = Start-Process -FilePath 'python' -ArgumentList 'wasit.py','run','jobs\hello.py','--timeout','600' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
+              if (-not $p2.WaitForExit(600000)) { $p2.Kill() }
+              Get-Content $log -ErrorAction SilentlyContinue | Out-String | Write-Host
+              Get-Content "$log.err" -ErrorAction SilentlyContinue | Out-String | Write-Host
+            }
+          }
           Write-Host "--- what came back ---"
           Get-ChildItem -Recurse -Path .\wasit_out -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table | Out-String | Write-Host
+          # bench.py needs torch; install the cpu build if it is missing
+          python -c "import torch" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "installing torch (cpu build) so the benchmark can run here"
+            python -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu 2>&1 | Select-Object -Last 3 | Out-String | Write-Host
+          }
           $bench = "C:\Users\desk\bench-cpu.log"
           $b = Start-Process -FilePath 'python' -ArgumentList 'bench.py','--cpu' -RedirectStandardOutput $bench -RedirectStandardError "$bench.err" -PassThru -WindowStyle Hidden
           if (-not $b.WaitForExit(600000)) { Write-Host "the cpu benchmark did not finish in ten minutes"; $b.Kill() }
