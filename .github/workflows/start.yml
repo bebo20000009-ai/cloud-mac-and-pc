@@ -86,11 +86,20 @@ jobs:
           $mb = [math]::Round((Get-Item $zip).Length/1MB,1)
           Write-Host "downloaded $mb MB"
           $z = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path "C:\restore") { Remove-Item "C:\restore" -Recurse -Force -ErrorAction SilentlyContinue }
           if (Test-Path $z) {
-            & $z x $zip "-oC:\" -y -bso0 -bsp0 | Out-Null
+            & $z x $zip "-oC:\restore" -y -bso0 -bsp0 | Out-Null
           } else {
-            Expand-Archive -Path $zip -DestinationPath "C:\" -Force
+            Expand-Archive -Path $zip -DestinationPath "C:\restore" -Force
           }
+          # the archive holds the profile at ...\Users\desk; put it back where Windows expects it
+          $cand = Get-ChildItem "C:\restore" -Recurse -Directory -Filter 'desk' -ErrorAction SilentlyContinue |
+                  Where-Object { $_.FullName -match '\\Users\\desk$' } | Select-Object -First 1
+          if ($cand) {
+            Write-Host "restoring from $($cand.FullName)"
+            robocopy $cand.FullName 'C:\Users\desk' /E /R:0 /W:0 /NFL /NDL /NP /XJ | Out-Null
+            Write-Host "robocopy exit $LASTEXITCODE"
+          } else { Write-Host "could not find Users\desk inside the archive" }
           $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
           Write-Host "RESTORE_SECONDS=$secs"
           Write-Host "RESTORE_MB=$mb"
