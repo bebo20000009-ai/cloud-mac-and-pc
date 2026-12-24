@@ -89,16 +89,13 @@ jobs:
           if ($ev) { $ev | Select-Object -First 10 TimeCreated, ProviderName, Id, @{n='msg';e={$_.Message.Substring(0,[math]::Min(160,$_.Message.Length))}} | Format-Table -AutoSize | Out-String -Width 200 | Write-Host } else { "no error-level application events in the last 20 minutes" }
           "finished_utc=" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
-      - name: Publish the desktop screenshot to the shots-win branch
+      - name: Print the desktop screenshot so it can be taken from the log
         shell: pwsh
         if: always()
         run: |
-          git config user.name ci
-          git config user.email ci@example.com
-          git checkout --orphan shots-win-tmp 2>$null
-          if ($LASTEXITCODE -ne 0) { git checkout -B shots-win-tmp }
-          git rm -rf . -q 2>$null
-          if (Test-Path "$env:RUNNER_TEMP\desktop.png") { Copy-Item "$env:RUNNER_TEMP\desktop.png" . }
-          git add *.png 2>$null
-          git commit -qm "windows desktop screenshot"
-          git push -f origin HEAD:shots-win
+          if (Test-Path "$env:RUNNER_TEMP\desktop.png") {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:RUNNER_TEMP\desktop.png"))
+            "SCREENSHOT_B64_START"
+            $b
+            "SCREENSHOT_B64_END"
+          } else { "no desktop.png was written" }
