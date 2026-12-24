@@ -1,0 +1,90 @@
+name: Windows exe smoke (cloud machine)
+
+# What this proves and what it does not, printed by the run itself:
+#   proves  - a Windows program installs, starts, creates a window, stays alive, and exits
+#             cleanly on this cloud machine; how long each of those took; whether an x64
+#             build runs here at all (under emulation) and how slow its start is.
+#   cannot  - real x64 performance, GPU/graphics behaviour, or unattended clicking through
+#             a UI without a driver. This machine is Windows 11 on ARM64 and has no GPU.
+# Every number is cloud-hardware, not a physical PC.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - name: What this machine is
+        shell: pwsh
+        run: |
+          "started_utc=" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture, BuildNumber | Format-List | Out-String | Write-Host
+          "proc_arch=$env:PROCESSOR_ARCHITECTURE"
+          "cores=" + (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
+          "memory_gb=" + [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion | Format-List | Out-String | Write-Host
+
+      - name: Launch a real Windows GUI program and measure it
+        shell: pwsh
+        run: |
+          $t0 = Get-Date
+          $p = Start-Process notepad.exe -PassThru
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            $p.Refresh()
+            if ($p.HasExited) { break }
+            if ($p.MainWindowHandle -ne 0) { break }
+          }
+          $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+          "notepad_window_ms=$ms"
+          "notepad_window_handle=$($p.MainWindowHandle)"
+          "notepad_alive=$(-not $p.HasExited)"
+          "notepad_working_set_mb=" + [math]::Round($p.WorkingSet64/1MB,1)
+          if ($p.HasExited) { "notepad_exit_code=$($p.ExitCode)"; throw "the GUI program exited before it showed a window" }
+          Start-Sleep -Seconds 2
+          $p.Refresh()
+          "notepad_alive_after_2s=$(-not $p.HasExited)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          try {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            "screen=" + $b.Width + "x" + $b.Height
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$env:RUNNER_TEMP\desktop.png")
+            "screenshot_bytes=" + (Get-Item "$env:RUNNER_TEMP\desktop.png").Length
+          } catch { "screenshot_failed: $($_.Exception.Message)" }
+          $p.CloseMainWindow() | Out-Null
+          if (-not $p.WaitForExit(10000)) { $p.Kill(); "closed_by=kill" } else { "closed_by=window"; "notepad_exit_code=$($p.ExitCode)" }
+
+      - name: Can an x64 program run here at all
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\x64probe"
+          New-Item -ItemType Directory -Force -Path $d | Out-Null
+          Set-Location $d
+          dotnet new console -n Probe -o . --force | Out-Null
+          dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o pub | Out-Null
+          $exe = Join-Path $d "pub\Probe.exe"
+          "x64_exe_bytes=" + (Get-Item $exe).Length
+          $t0 = Get-Date
+          $out = & $exe
+          $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+          "x64_start_and_exit_ms=$ms"
+          "x64_output=$out"
+          "emulated_note=x64 on an ARM64 host runs under emulation; timing is not x64 hardware"
+
+      - name: Did anything crash
+        shell: pwsh
+        if: always()
+        run: |
+          $since = (Get-Date).AddMinutes(-20)
+          $ev = Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$since; Level=1,2} -ErrorAction SilentlyContinue
+          if ($ev) { $ev | Select-Object -First 10 TimeCreated, ProviderName, Id, @{n='msg';e={$_.Message.Substring(0,[math]::Min(160,$_.Message.Length))}} | Format-Table -AutoSize | Out-String -Width 200 | Write-Host } else { "no error-level application events in the last 20 minutes" }
+          "finished_utc=" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
