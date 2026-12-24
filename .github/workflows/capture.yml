@@ -1,0 +1,162 @@
+name: capture
+run-name: capture windows 11 look
+
+# Grabs the real Windows 11 shell resources and screenshots from a runner of the
+# same image the cloud machine uses, and uploads them as one zip to the private
+# repo desk-work (release tag "capture").
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: Set the screen to 1920x1200
+        shell: pwsh
+        run: |
+          $code = @'
+using System;
+using System.Runtime.InteropServices;
+public class Disp {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName;
+    public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+    public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+    public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName;
+    public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+    public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;
+    public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+  }
+  [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+  [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+  public static string Try() {
+    DEVMODE dm = new DEVMODE();
+    dm.dmDeviceName = new string(new char[32]);
+    dm.dmFormName = new string(new char[32]);
+    dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+    for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
+      if (dm.dmPelsWidth == 1920 && dm.dmPelsHeight == 1200) {
+        dm.dmFields = 0x80000 | 0x100000;
+        int r = ChangeDisplaySettings(ref dm, 0);
+        return "set 1920x1200, ChangeDisplaySettings=" + r;
+      }
+    }
+    return "no 1920x1200 mode on this adapter";
+  }
+}
+'@
+          Add-Type -TypeDefinition $code -Language CSharp
+          [Disp]::Try()
+          Start-Sleep -Seconds 3
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "screen now: $($s.Width)x$($s.Height)"
+
+      - name: Take the screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class K {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  public static void WinKey() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
+  public static void Esc() { keybd_event(0x1B, 0, 0, UIntPtr.Zero); keybd_event(0x1B, 0, 2, UIntPtr.Zero); }
+}
+'@
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)
+            $p = "C:\shots\$name.png"
+            $bmp.Save($p, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Write-Host ("{0}: {1} bytes, {2}x{3}" -f $name, (Get-Item $p).Length, $b.Width, $b.Height)
+          }
+          Start-Sleep -Seconds 5
+          Shot 'desktop'
+          [K]::WinKey()
+          Start-Sleep -Seconds 3
+          Shot 'start-menu'
+          [K]::Esc()
+          Start-Sleep -Seconds 2
+          Start-Process 'ms-settings:'
+          Start-Sleep -Seconds 6
+          Shot 'settings'
+          Start-Process 'explorer.exe'
+          Start-Sleep -Seconds 6
+          Shot 'file-explorer'
+          Get-ChildItem C:\shots | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+
+      - name: Copy the shell resources
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\res\system32, C:\res\systemapps, C:\res\fonts, C:\res\cursors | Out-Null
+          $want = @(
+            @{ p = 'C:\Windows\System32\imageres.dll'; t = 'C:\res\system32' },
+            @{ p = 'C:\Windows\System32\shell32.dll'; t = 'C:\res\system32' },
+            @{ p = 'C:\Windows\explorer.exe'; t = 'C:\res\system32' },
+            @{ p = 'C:\Windows\System32\shell32.dll.mun'; t = 'C:\res\system32' },
+            @{ p = 'C:\Windows\System32\imageres.dll.mun'; t = 'C:\res\system32' },
+            @{ p = 'C:\Windows\ImmersiveControlPanel\SystemSettings.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\explorer.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\SystemApps\MicrosoftWindows.Client.Core_cw5n1h2txyewy\StartMenuExperienceHost.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\System32\SearchHost.exe'; t = 'C:\res\systemapps' },
+            @{ p = 'C:\Windows\System32\Windows.UI.Xaml.dll'; t = 'C:\res\system32' }
+          )
+          foreach ($w in $want) {
+            if (Test-Path $w.p) {
+              try { Copy-Item $w.p $w.t -Force; Write-Host ("copied {0} ({1} MB)" -f $w.p, [math]::Round((Get-Item $w.p).Length/1MB,2)) } catch { Write-Host "failed $($w.p): $($_.Exception.Message)" }
+            } else { Write-Host "not present: $($w.p)" }
+          }
+          # every .mun (the real icon resources on Windows 11) that the shell uses
+          foreach ($mun in @('C:\Windows\SystemResources\imageres.dll.mun','C:\Windows\SystemResources\shell32.dll.mun','C:\Windows\SystemResources\explorer.exe.mun','C:\Windows\SystemResources\Windows.UI.Xaml.dll.mun','C:\Windows\SystemResources\SystemSettings.exe.mun','C:\Windows\SystemResources\StartMenuExperienceHost.exe.mun')) {
+            if (Test-Path $mun) { try { Copy-Item $mun 'C:\res\system32' -Force; Write-Host ("copied {0} ({1} MB)" -f $mun, [math]::Round((Get-Item $mun).Length/1MB,2)) } catch {} }
+          }
+          Copy-Item 'C:\Windows\Cursors\*' 'C:\res\cursors' -Force -ErrorAction SilentlyContinue
+          foreach ($f in @('segoeui.ttf','segoeuib.ttf','segoeuil.ttf','segoeuisl.ttf','segoeuii.ttf','seguisb.ttf','seguisbi.ttf','seguibl.ttf','SegoeIcons.ttf','segmdl2.ttf','SegUIVar.ttf','segoeuib.ttf','seguisym.ttf','segoeuiz.ttf')) {
+            $src = "C:\Windows\Fonts\$f"
+            if (Test-Path $src) { try { Copy-Item $src 'C:\res\fonts' -Force } catch { Write-Host "font locked: $f" } }
+          }
+          Get-ChildItem C:\res -Recurse -File | Select-Object @{n='rel';e={$_.FullName.Replace('C:\res\','')}}, @{n='mb';e={[math]::Round($_.Length/1MB,2)}} | Sort-Object rel | Format-Table -AutoSize | Out-String | Write-Host
+          $total = (Get-ChildItem C:\res -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          Write-Host ("total resources: {0} MB" -f [math]::Round($total/1MB,1))
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List | Out-String) | Set-Content C:\res\windows-build.txt
+          Get-ChildItem C:\res -Recurse -File | ForEach-Object { "{0}`t{1}" -f $_.FullName.Replace('C:\res\',''), $_.Length } | Set-Content C:\res\manifest.txt
+          Add-Content C:\res\manifest.txt ("screen: " + ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width) + "x" + ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height))
+
+      - name: Zip it
+        shell: pwsh
+        run: |
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $z)) { choco install 7zip -y --no-progress | Out-Null }
+          if (Test-Path $z) { & $z a -tzip -mx=9 C:\win11-capture.zip C:\res\* C:\shots\* | Out-Null } else { Compress-Archive -Path C:\res\*, C:\shots\* -DestinationPath C:\win11-capture.zip -CompressionLevel Optimal -Force }
+          $mb = [math]::Round((Get-Item C:\win11-capture.zip).Length/1MB,1)
+          Write-Host "zip: $mb MB"
+
+      - name: Upload the zip to desk-work
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } }
+          $up = "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=win11-capture.zip"
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@C:\win11-capture.zip" $up | Out-String | Write-Host
+          Write-Host "uploaded"
