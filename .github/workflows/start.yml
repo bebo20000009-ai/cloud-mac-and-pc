@@ -26,6 +26,11 @@ on:
         required: true
         default: "windows-11-arm"
         type: string
+      fill_gb:
+        description: "measurement only: write this many GB of filler into the profile before the snapshot"
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: read
@@ -286,10 +291,23 @@ jobs:
             function Say($m) { $m | Out-String | Tee-Object -FilePath $log -Append | Write-Host }
 
             # app list, kept inside the profile so it rides in the archive
-            try {
-              $w = winget export -o "C:\Users\desk\desk-apps.json" --accept-source-agreements 2>&1 | Out-String
-              Say "winget export: $w"
-            } catch { Say "winget export failed: $($_.Exception.Message)" }
+            $wg = (Get-Command winget -ErrorAction SilentlyContinue).Source
+            if (-not $wg) { foreach ($c in @("C:\Users\$env:USERNAME\AppData\Local\Microsoft\WindowsApps\winget.exe", 'C:\Program Files\WindowsApps\winget.exe')) { if (Test-Path $c) { $wg = $c; break } } }
+            if ($wg) {
+              try { $w = & $wg export -o "C:\Users\desk\desk-apps.json" --accept-source-agreements 2>&1 | Out-String; Say "winget export: $w" } catch { Say "winget export failed: $($_.Exception.Message)" }
+            } else { Say "winget is not on this machine; app list not saved" }
+
+            if ("${{ inputs.fill_gb }}" -ne "0") {
+              $g = [double]"${{ inputs.fill_gb }}"
+              Say "writing $g GB of filler into the profile for a real measurement"
+              $f = "C:\Users\desk\Documents\fill"
+              New-Item -ItemType Directory -Force -Path $f | Out-Null
+              $chunk = New-Object byte[] (8MB)
+              (New-Object Random).NextBytes($chunk)
+              $n = [int][math]::Ceiling(($g * 1GB) / $chunk.Length)
+              for ($i = 0; $i -lt $n; $i++) { [IO.File]::WriteAllBytes("$f\f$i.bin", $chunk) }
+              Say ("filler written: {0} files" -f $n)
+            }
 
             # copy the profile to a staging folder first: open files are skipped, not fatal
             $stage = "C:\snap"
@@ -337,8 +355,11 @@ jobs:
               Say "SNAPSHOT_MB=$mb SNAPSHOT_TOTAL_SECONDS=$upSecs"
               $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); mb = $mb; gb = $gb; pack_seconds = $packSecs; total_seconds = $upSecs; files = $staged.Count; run_id = "${{ github.run_id }}"; minutes = $total } | ConvertTo-Json
               $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
-              $put = @{ message = "snapshot record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' } | ConvertTo-Json
-              try { Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/snapshot.json" -Headers $h -Body $put | Out-Null } catch { Say "could not write the record: $($_.Exception.Message)" }
+              $p = @{ message = "snapshot record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
+              $sha = $null
+              try { $sha = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/snapshot.json" -Headers $h).sha } catch { }
+              if ($sha) { $p.sha = $sha }
+              try { Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/snapshot.json" -Headers $h -Body ($p | ConvertTo-Json) | Out-Null } catch { Say "could not write the record: $($_.Exception.Message)" }
             }
             # the log itself goes into the repo so it can be read without the run logs
             try {
