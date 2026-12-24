@@ -220,14 +220,14 @@ jobs:
           $ip = $env:TS_IP
           if (-not $env:TS_API_TOKEN) { Write-Host "no TS_API_TOKEN; leaving the name as it came up"; exit 0 }
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN"; "Content-Type" = "application/json" }
-          for ($try = 1; $try -le 10; $try++) {
+          for ($try = 1; $try -le 4; $try++) {
             $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
             $me = $devices | Where-Object { $_.addresses -contains $ip } | Select-Object -First 1
-            if (-not $me) { Start-Sleep -Seconds 3; continue }
-            if ($me.name -eq $target) { Write-Host "already named $target"; exit 0 }
+            if (-not $me) { Start-Sleep -Seconds 2; continue }
+            if ($me.hostname -eq $target) { Write-Host "already named $target"; exit 0 }
             foreach ($d in $devices) {
               if ($d.id -eq $me.id) { continue }
-              if ($d.name -ne $target -and $d.hostname -ne $target) { continue }
+              if ($d.hostname -ne $target) { continue }
               $stale = $true
               if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-2) } catch { $stale = $true } }
               if ($stale) { try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed the stale $($d.name)" } catch { Write-Host "could not remove $($d.name): $($_.Exception.Message)" } }
@@ -236,12 +236,12 @@ jobs:
               Invoke-RestMethod -Method Patch -Uri "https://api.tailscale.com/api/v2/device/$($me.id)" -Headers $h -Body (@{ name = $target } | ConvertTo-Json) | Out-Null
               Start-Sleep -Seconds 2
               $check = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices | Where-Object { $_.id -eq $me.id }
-              if ($check.name -eq $target) { Write-Host "renamed to $target"; exit 0 }
-              Write-Host "rename did not stick yet (try $try), name is $($check.name)"
+              if ($check.hostname -eq $target) { Write-Host "renamed to $target"; exit 0 }
+              Write-Host "rename did not stick yet (try $try), hostname is $($check.hostname)"
             } catch { Write-Host "rename failed (try $try): $($_.Exception.Message)" }
-            Start-Sleep -Seconds 4
+            Start-Sleep -Seconds 3
           }
-          Write-Host "WARNING: could not get the tailnet name $target; the machine is up as $($me.name)"
+          Write-Host "WARNING: could not get the tailnet name $target; the machine is up as $($me.hostname)"
 
       - name: Machine is ready
         shell: pwsh
