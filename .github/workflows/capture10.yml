@@ -1,0 +1,76 @@
+name: capture-shell-data
+run-name: shell data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grab:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: Collect
+        shell: pwsh
+        run: |
+          $out = "C:\shelldata"
+          New-Item -ItemType Directory -Force -Path $out, "$out\pinned", "$out\startbin", "$out\desktop", "$out\exes" | Out-Null
+          function Say($m) { Write-Host $m }
+
+          $lay = 'C:\Users\Default\AppData\Local\Microsoft\Windows\Shell\LayoutModification.xml'
+          if (Test-Path $lay) { Copy-Item $lay "$out\LayoutModification.xml" -Force; Say "LayoutModification.xml copied" } else { Say "no LayoutModification.xml" }
+          Get-ChildItem 'C:\Users\Default\AppData\Local\Microsoft\Windows\Shell' -ErrorAction SilentlyContinue | Select-Object Name, Length | Out-String | Set-Content "$out\default-shell-listing.txt"
+
+          reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default`$windows.data.curatedtilecollection.tilecollection" "$out\curatedtilecollection.reg" /y 2>&1 | Out-String | Write-Host
+          reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband" "$out\Taskband.reg" /y 2>&1 | Out-String | Write-Host
+          reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons" "$out\HideDesktopIcons.reg" /y 2>&1 | Out-String | Write-Host
+
+          Get-StartApps | Select-Object Name, AppID | Sort-Object Name | ConvertTo-Json -Depth 3 | Set-Content "$out\Get-StartApps.json" -Encoding utf8
+          Say ("start apps: " + (Get-StartApps).Count)
+
+          $ls = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\LocalState'
+          if (Test-Path $ls) { Get-ChildItem $ls -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName "$out\startbin" -Force; Say ("copied " + $_.Name) } } else { Say "no LocalState folder" }
+          Get-ChildItem $ls -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName, Length | Out-String | Set-Content "$out\startbin-listing.txt"
+
+          $pinned = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+          if (Test-Path $pinned) { Get-ChildItem $pinned -File | Select-Object Name, Length | Out-String | Set-Content "$out\pinned\taskbar-pinned-listing.txt"; Get-ChildItem $pinned -File | ForEach-Object { Copy-Item $_.FullName "$out\pinned" -Force } } else { Say "no pinned taskbar folder" }
+
+          $desk = [Environment]::GetFolderPath('Desktop')
+          Get-ChildItem $desk -Force -ErrorAction SilentlyContinue | Select-Object Name, Length, Attributes | Out-String | Set-Content "$out\desktop\desktop-listing.txt"
+          Get-ChildItem 'C:\Users\Public\Desktop' -Force -ErrorAction SilentlyContinue | Select-Object Name, Length | Out-String | Set-Content "$out\desktop\public-desktop-listing.txt"
+
+          foreach ($e in @('C:\Windows\System32\notepad.exe','C:\Windows\System32\mspaint.exe','C:\Windows\System32\Taskmgr.exe','C:\Windows\System32\cmd.exe')) {
+            if (Test-Path $e) { Copy-Item $e "$out\exes" -Force; Say "copied $e" } else { Say "missing $e" }
+          }
+          $snip = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'Microsoft.ScreenSketch*' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($snip) {
+            $exe = Get-ChildItem $snip.FullName -Filter 'SnippingTool.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($exe) { Copy-Item $exe.FullName "$out\exes" -Force; Say "copied $($exe.FullName)" }
+          }
+          if (Test-Path 'C:\Windows\System32\SnippingTool.exe') { Copy-Item 'C:\Windows\System32\SnippingTool.exe' "$out\exes" -Force }
+
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List | Out-String) | Set-Content "$out\windows-build.txt"
+          Get-ChildItem $out -Recurse -File | ForEach-Object { "{0}`t{1}" -f $_.FullName.Replace("$out\", ''), $_.Length } | Set-Content "$out\manifest.txt"
+          $total = (Get-ChildItem $out -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          Say ("total {0} MB" -f [math]::Round($total/1MB,1))
+
+      - name: Zip and upload
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $zip = "C:\shelldata.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $z)) { choco install 7zip -y --no-progress | Out-Null }
+          if (Test-Path $z) { & $z a -tzip -mx=9 $zip C:\shelldata\* | Out-Null } else { Compress-Archive -Path C:\shelldata\* -DestinationPath $zip -Force }
+          Write-Host ("zip {0} MB" -f [math]::Round((Get-Item $zip).Length/1MB,2))
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { if ($a.name -eq 'shelldata.zip') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } } }
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@$zip" "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=shelldata.zip" | Out-String | Write-Host
