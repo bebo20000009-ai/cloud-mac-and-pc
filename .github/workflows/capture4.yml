@@ -1,0 +1,109 @@
+name: capture-desktop
+run-name: capture on a clean desktop
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clear the first-logon screens and list the display modes
+        shell: pwsh
+        run: |
+          New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name 'DisablePrivacyExperience' -Value 1 -Type DWord
+          New-Item -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force | Out-Null
+          Set-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord
+          New-Item -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Force | Out-Null
+          foreach ($k in 'SubscribedContent-310093Enabled','SubscribedContent-338389Enabled','SoftLandingEnabled','SystemPaneSuggestionsEnabled','SilentInstalledAppsEnabled') {
+            Set-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Name $k -Value 0 -Type DWord -ErrorAction SilentlyContinue
+          }
+          Get-Process | Where-Object { $_.Name -match 'CloudExperienceHost|UserOOBE|oobe|ShellHost|FirstLogon|WWAHost' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
+          Start-Process explorer.exe
+          Start-Sleep -Seconds 10
+
+          $code = @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class Disp {
+            [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
+            public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName;
+              public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+              public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+              public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+              public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;
+              public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+            }
+            [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static string Modes() {
+              DEVMODE dm = new DEVMODE();
+              dm.dmDeviceName = new string(new char[32]);
+              dm.dmFormName = new string(new char[32]);
+              dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+              string all = "";
+              for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
+                all += dm.dmPelsWidth + "x" + dm.dmPelsHeight + " ";
+              }
+              return all;
+            }
+            public static string Set(int w, int h) {
+              DEVMODE dm = new DEVMODE();
+              dm.dmDeviceName = new string(new char[32]);
+              dm.dmFormName = new string(new char[32]);
+              dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+              for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
+                if (dm.dmPelsWidth == w && dm.dmPelsHeight == h) {
+                  dm.dmFields = 0x80000 | 0x100000;
+                  int r = ChangeDisplaySettings(ref dm, 0);
+                  return "set " + w + "x" + h + " result=" + r;
+                }
+              }
+              return "no " + w + "x" + h + " mode";
+            }
+          }
+          '@
+          Add-Type -TypeDefinition $code -Language CSharp
+          Write-Host ("modes: " + [Disp]::Modes())
+          [Disp]::Set(1920,1200)
+          Start-Sleep -Seconds 3
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "screen now: $($s.Width)x$($s.Height)"
+
+      - name: Run the capture script
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .github\scripts\nizam-capture.ps1 | Out-String | Write-Host
+          $zip = Join-Path $env:TEMP 'nizam-capture.zip'
+          if (Test-Path $zip) { Write-Host ("zip {0} MB" -f [math]::Round((Get-Item $zip).Length/1MB,1)) }
+          $log = Join-Path $env:TEMP 'nizam-capture\capture-log.txt'
+          if (Test-Path $log) { Get-Content $log | Out-String | Write-Host }
+
+      - name: Upload
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $zip = Join-Path $env:TEMP 'nizam-capture.zip'
+          if (-not (Test-Path $zip)) { throw "nothing to upload" }
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { if ($a.name -eq 'nizam-desktop-capture.zip') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } } }
+          $up = "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=nizam-desktop-capture.zip"
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@$zip" $up | Out-String | Write-Host
