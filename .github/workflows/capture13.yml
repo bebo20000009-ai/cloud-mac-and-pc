@@ -1,0 +1,84 @@
+name: capture-start-uia
+run-name: start menu uia dump
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: Dump the Start menu with UI Automation
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\uia | Out-Null
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class K {
+            [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+            public static void WinKey() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
+          }
+          '@
+          for ($i = 0; $i -lt 5; $i++) {
+            Get-Process | Where-Object { $_.Name -match 'CloudExperienceHost|UserOOBE|FirstLogon' } | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+          Start-Sleep -Seconds 6
+          [K]::WinKey()
+          Start-Sleep -Seconds 5
+          $log = "C:\uia\start-menu.txt"
+          "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)" | Set-Content $log
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+          "top level windows: $($wins.Count)" | Add-Content $log
+          foreach ($w in $wins) {
+            try { "{0}`t{1}`t{2}" -f $w.Current.Name, $w.Current.ClassName, $w.Current.BoundingRectangle | Add-Content $log } catch { }
+          }
+          $start = $null
+          foreach ($w in $wins) {
+            try { if ($w.Current.ClassName -match 'Windows.UI.Core.CoreWindow' -and $w.Current.Name -match 'Start') { $start = $w; break } } catch { }
+          }
+          if (-not $start) {
+            "could not find a Start window; dumping the foreground window instead" | Add-Content $log
+            $fg = [System.Windows.Automation.AutomationElement]::FocusedElement
+            if ($fg) { $start = $fg }
+          }
+          if (-not $start) { "no window to dump" | Add-Content $log; exit 0 }
+          "start window: $($start.Current.Name) / $($start.Current.ClassName)" | Add-Content $log
+          $all = $start.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+          "elements: $($all.Count)" | Add-Content $log
+          "name`tcontroltype`tx`ty`twidth`theight" | Add-Content $log
+          foreach ($e in $all) {
+            try {
+              $r = $e.Current.BoundingRectangle
+              if ($r.Width -le 0 -and $r.Height -le 0) { continue }
+              $name = $e.Current.Name -replace "`t", ' '
+              "{0}`t{1}`t{2}`t{3}`t{4}`t{5}" -f $name, $e.Current.ControlType.ProgrammaticName, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height | Add-Content $log
+            } catch { }
+          }
+          "lines: $((Get-Content $log).Count)" | Write-Host
+          Get-Content $log -TotalCount 15 | Out-String | Write-Host
+
+      - name: Upload
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $zip = "C:\start-uia.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $z)) { choco install 7zip -y --no-progress | Out-Null }
+          if (Test-Path $z) { & $z a -tzip -mx=9 $zip C:\uia\* | Out-Null } else { Compress-Archive -Path C:\uia\* -DestinationPath $zip -Force }
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { if ($a.name -eq 'start-uia.zip') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } } }
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@$zip" "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=start-uia.zip" | Out-String | Write-Host
