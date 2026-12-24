@@ -219,12 +219,33 @@ jobs:
         run: |
           $bridge = Get-ChildItem "C:\Users\desk\wasit" -Directory | Select-Object -First 1
           if ($bridge) { Set-Location $bridge.FullName } else { Set-Location "C:\Users\desk\wasit" }
-          Write-Host "--- sending hello to the T4 ---"
-          python wasit.py run jobs\hello.py --timeout 1200 2>&1 | Out-String | Write-Host
+          $log = "C:\Users\desk\bridge-run.log"
+          $p = Start-Process -FilePath 'python' -ArgumentList 'wasit.py','run','jobs\hello.py','--timeout','600' -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
+          if (-not $p.WaitForExit(900000)) { Write-Host "the job did not finish in 15 minutes; stopping it"; $p.Kill() }
+          Write-Host "--- bridge log ---"
+          if (Test-Path $log) { Get-Content $log | Out-String | Write-Host }
+          if (Test-Path "$log.err") { Get-Content "$log.err" | Out-String | Write-Host }
           Write-Host "--- what came back ---"
           Get-ChildItem -Recurse -Path .\wasit_out -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table | Out-String | Write-Host
+          $bench = "C:\Users\desk\bench-cpu.log"
+          $b = Start-Process -FilePath 'python' -ArgumentList 'bench.py','--cpu' -RedirectStandardOutput $bench -RedirectStandardError "$bench.err" -PassThru -WindowStyle Hidden
+          if (-not $b.WaitForExit(600000)) { Write-Host "the cpu benchmark did not finish in ten minutes"; $b.Kill() }
           Write-Host "--- this machine's own CPU numbers ---"
-          python bench.py --cpu 2>&1 | Out-String | Write-Host
+          if (Test-Path $bench) { Get-Content $bench | Out-String | Write-Host }
+          if (Test-Path "$bench.err") { Get-Content "$bench.err" | Out-String | Write-Host }
+
+      - name: Keep the bridge results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-${{ github.run_id }}
+          path: |
+            C:\Users\desk\wasit\**\wasit_out\**
+            C:\Users\desk\bridge-run.log
+            C:\Users\desk\bridge-run.log.err
+            C:\Users\desk\bench-cpu.log
+          if-no-files-found: warn
 
       - name: Keep the session open, and hand over to the next one
         if: always()
