@@ -1,10 +1,12 @@
 name: start
 run-name: start ${{ inputs.node_name }}
 
-# Lean starter for the cloud Windows machine: the steps needed to make it
-# reachable on the tailnet as `node_name` with Remote Desktop on 3389, user
-# `desk`, and nothing else. This is what the one-tap shortcut dispatches.
-# win.yml stays the full machine (GPU bridge, benchmark, chaining).
+# The cloud Windows machine for the one-tap shortcut, with persistence.
+#
+# At start it restores the last snapshot of the desk user profile (and the app
+# list) from a release in the private repo desk-work. One hour before the
+# session ends it packs the profile again and replaces that snapshot, so the
+# next session comes up with everything he installed and every login.
 
 on:
   workflow_dispatch:
@@ -28,6 +30,10 @@ on:
 permissions:
   contents: read
 
+env:
+  SNAP_REPO: bebo20000009-ai/desk-work
+  SNAP_TAG: snapshot
+
 jobs:
   windows:
     runs-on: ${{ inputs.image }}
@@ -41,7 +47,52 @@ jobs:
             throw "minutes must be a whole number between 5 and 350."
           }
           "SESSION_MINUTES=$m" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "DISPATCHED_AT=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "STARTED_AT=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Get 7-Zip
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          choco install 7zip -y --no-progress | Out-Null
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path $z) { "SEVENZIP=$z" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8; Write-Host "7-Zip ready" } else { Write-Host "7-Zip missing, will fall back to Compress-Archive" }
+
+      - name: Restore the last snapshot
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $t0 = Get-Date
+          if (-not $env:WORK_TOKEN) { Write-Host "no WORK_TOKEN, skipping restore"; exit 0 }
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/tags/$env:SNAP_TAG" -Headers $h
+          } catch {
+            Write-Host "no snapshot yet: $($_.Exception.Message)"
+            exit 0
+          }
+          $asset = $rel.assets | Where-Object { $_.name -like 'desk-profile*' } | Select-Object -First 1
+          if (-not $asset) { Write-Host "release exists but has no profile asset"; exit 0 }
+          Write-Host ("snapshot asset: {0} {1} MB, uploaded {2}" -f $asset.name, [math]::Round($asset.size/1MB,1), $asset.updated_at)
+          $zip = "C:\snap-download.7z"
+          $dl = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/octet-stream"; "User-Agent" = "desk-start" }
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($asset.id)" -Headers $dl -OutFile $zip
+          $mb = [math]::Round((Get-Item $zip).Length/1MB,1)
+          Write-Host "downloaded $mb MB"
+          $z = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path $z) {
+            & $z x $zip "-oC:\" -y -bso0 -bsp0 | Out-Null
+          } else {
+            Expand-Archive -Path $zip -DestinationPath "C:\" -Force
+          }
+          $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
+          Write-Host "RESTORE_SECONDS=$secs"
+          Write-Host "RESTORE_MB=$mb"
+          if (Test-Path 'C:\Users\desk') {
+            $sz = (Get-ChildItem 'C:\Users\desk' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            Write-Host ("profile on disk after restore: {0} GB" -f [math]::Round($sz/1GB,2))
+          }
 
       - name: Turn Remote Desktop on
         shell: pwsh
@@ -98,23 +149,15 @@ jobs:
             Write-Host "desk user settings written"
           } else { Write-Host "no desk profile yet" }
 
-      - name: Free up the machine's name
+      - name: Put the apps back
+        continue-on-error: true
         shell: pwsh
-        env:
-          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
         run: |
-          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up with a suffix."; exit 0 }
-          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
-          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
-          foreach ($d in $devices) {
-            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("${{ inputs.node_name }}")) { continue }
-            if ($d.hostname -eq '${{ inputs.node_name }}') { continue }
-            $stale = $true
-            if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-5) } catch { $stale = $true } }
-            if ($stale) {
-              try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed old node $($d.hostname)" } catch { }
-            }
-          }
+          $list = "C:\Users\desk\desk-apps.json"
+          if (-not (Test-Path $list)) { Write-Host "no saved app list"; exit 0 }
+          Write-Host "installing the saved apps in the background"
+          Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
+          Write-Host "winget import started"
 
       - name: Join the tailnet
         shell: pwsh
@@ -137,6 +180,38 @@ jobs:
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "On the tailnet as ${{ inputs.node_name }} ($ip)."
 
+      - name: Make sure the machine answers to its own name
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          $target = "${{ inputs.node_name }}"
+          $ip = $env:TS_IP
+          if (-not $env:TS_API_TOKEN) { Write-Host "no TS_API_TOKEN; leaving the name as it came up"; exit 0 }
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN"; "Content-Type" = "application/json" }
+          for ($try = 1; $try -le 10; $try++) {
+            $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+            $me = $devices | Where-Object { $_.addresses -contains $ip } | Select-Object -First 1
+            if (-not $me) { Start-Sleep -Seconds 3; continue }
+            if ($me.name -eq $target) { Write-Host "already named $target"; exit 0 }
+            foreach ($d in $devices) {
+              if ($d.id -eq $me.id) { continue }
+              if ($d.name -ne $target -and $d.hostname -ne $target) { continue }
+              $stale = $true
+              if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-2) } catch { $stale = $true } }
+              if ($stale) { try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed the stale $($d.name)" } catch { Write-Host "could not remove $($d.name): $($_.Exception.Message)" } }
+            }
+            try {
+              Invoke-RestMethod -Method Patch -Uri "https://api.tailscale.com/api/v2/device/$($me.id)" -Headers $h -Body (@{ name = $target } | ConvertTo-Json) | Out-Null
+              Start-Sleep -Seconds 2
+              $check = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices | Where-Object { $_.id -eq $me.id }
+              if ($check.name -eq $target) { Write-Host "renamed to $target"; exit 0 }
+              Write-Host "rename did not stick yet (try $try), name is $($check.name)"
+            } catch { Write-Host "rename failed (try $try): $($_.Exception.Message)" }
+            Start-Sleep -Seconds 4
+          }
+          throw "could not get the tailnet name $target"
+
       - name: Machine is ready
         shell: pwsh
         run: |
@@ -146,19 +221,64 @@ jobs:
             Start-Sleep -Seconds 3
             $probe = Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue
           }
-          $now = (Get-Date).ToUniversalTime()
-          Write-Host "READY_AT=$($now.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+          Write-Host "READY_AT=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
           Write-Host "NODE=${{ inputs.node_name }}"
           Write-Host "TAILNET_IP=$ip"
           Write-Host "RDP_3389=$($probe.TcpTestSucceeded)"
-          quser 2>&1 | Out-String | Write-Host
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
 
-      - name: Keep the session open
+      - name: Keep the session open, and save a snapshot an hour before the end
         if: always()
         shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
           $total = [int]$env:SESSION_MINUTES
-          Write-Host "Machine up for $total minutes from now. Cancel the run to end it early."
-          Start-Sleep -Seconds ($total * 60)
-          Write-Host "Session time is up."
+          $lead = 60
+          $work = $total - $lead
+          if ($work -lt 1) { $work = $total }
+          Write-Host "session $total minutes; snapshot at minute $work; cancel the run to end it early"
+          Start-Sleep -Seconds ($work * 60)
+
+          if ($env:WORK_TOKEN -and $total -gt 65) {
+            $t0 = Get-Date
+            $z = "C:\Program Files\7-Zip\7z.exe"
+            $out = "C:\desk-profile.7z"
+            # app list first, inside the profile so it rides along in the archive
+            try { winget export -o "C:\Users\desk\desk-apps.json" --accept-source-agreements 2>&1 | Out-String | Write-Host } catch { Write-Host "winget export said: $($_.Exception.Message)" }
+            # a snapshot of the profile as it is right now; cache and temp are skipped
+            $exclude = @('-xr!AppData\Local\Temp','-xr!AppData\Local\Microsoft\Windows\INetCache','-xr!AppData\Local\Packages','-xr!AppData\Local\CrashDumps','-xr!.cache','-xr!Cache','-xr!Code Cache','-xr!GPUCache','-xr!node_modules')
+            if (Test-Path $z) {
+              & $z a -t7z -mx=1 -bso0 -bsp0 $out "C:\Users\desk" @exclude | Out-Null
+            } else {
+              Compress-Archive -Path "C:\Users\desk" -DestinationPath "C:\desk-profile.zip" -CompressionLevel Fastest -Force
+              $out = "C:\desk-profile.zip"
+            }
+            $mb = [math]::Round((Get-Item $out).Length/1MB,1)
+            $gb = [math]::Round((Get-Item $out).Length/1GB,2)
+            $packSecs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
+            Write-Host "archive: $mb MB in $packSecs s"
+            $name = if ($out -like '*.7z') { 'desk-profile.7z' } else { 'desk-profile.zip' }
+
+            $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $rel = $null
+            try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/tags/$env:SNAP_TAG" -Headers $h } catch {
+              $body = @{ tag_name = $env:SNAP_TAG; name = 'snapshot'; body = 'Latest Windows machine snapshot' } | ConvertTo-Json
+              $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases" -Headers $h -Body $body
+            }
+            foreach ($a in $rel.assets) { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($a.id)" -Headers $h } catch { } }
+            $up = "https://uploads.github.com/repos/$env:SNAP_REPO/releases/$($rel.id)/assets?name=$name"
+            & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: desk-start" --data-binary "@$out" $up | Out-String | Write-Host
+            $upSecs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
+            Write-Host "SNAPSHOT_MB=$mb SNAPSHOT_PACK_SECONDS=$packSecs SNAPSHOT_TOTAL_SECONDS=$upSecs"
+            # a small record I can read from the repo
+            $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); mb = $mb; gb = $gb; pack_seconds = $packSecs; upload_seconds = $upSecs; run_id = "${{ github.run_id }}"; minutes = $total } | ConvertTo-Json
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
+            $put = @{ message = "snapshot record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' } | ConvertTo-Json
+            try { Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/snapshot.json" -Headers $h -Body $put | Out-Null; Write-Host "snapshot record written" } catch { Write-Host "could not write the record: $($_.Exception.Message)" }
+          } else {
+            Write-Host "no snapshot for a session this short"
+          }
+
+          Start-Sleep -Seconds ($lead * 60)
+          Write-Host "session time is up."
