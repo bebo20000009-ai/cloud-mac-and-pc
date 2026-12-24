@@ -96,7 +96,7 @@ jobs:
             $sz = (Get-ChildItem 'C:\Users\desk' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
             Write-Host ("profile on disk after restore: {0} GB" -f [math]::Round($sz/1GB,2))
           }
-          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; snapshot_mb = $mb; restore_seconds = $secs; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof } | ConvertTo-Json
+          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; snapshot_mb = $mb; restore_seconds = $secs; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof; apps_list = (Test-Path 'C:\Users\desk\desk-apps.json') } | ConvertTo-Json
           $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
           $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
           $existing = $null
