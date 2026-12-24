@@ -20,6 +20,11 @@ on:
         required: true
         default: "yes"
         type: string
+      node_name:
+        description: "tailnet name; bebo is his machine, tests use test-1"
+        required: false
+        default: "bebo"
+        type: string
       image:
         description: "Runner image"
         required: true
@@ -77,6 +82,38 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
+      - name: Set up the GPU bridge
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+        run: |
+          $work = "C:\Users\desk\cloudwork"
+          $url = "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git"
+          if (-not (Test-Path "$work\.git")) { git clone --quiet $url $work }
+          if (-not (Test-Path "$work\wasit.zip")) { Write-Host "wasit.zip is not in the repo yet"; exit 0 }
+          New-Item -ItemType Directory -Force -Path "C:\Users\desk\wasit" | Out-Null
+          Expand-Archive -Path "$work\wasit.zip" -DestinationPath "C:\Users\desk\wasit" -Force
+          $root = Get-ChildItem "C:\Users\desk\wasit" -Directory | Select-Object -First 1
+          if ($root -and (Test-Path (Join-Path $root.FullName 'wasit.py'))) { $bridge = $root.FullName } else { $bridge = "C:\Users\desk\wasit" }
+          Write-Host "bridge at $bridge"
+          # the token never goes into the repo; it lives in this machine's profile
+          $kdir = "C:\Users\desk\.kaggle"
+          New-Item -ItemType Directory -Force -Path $kdir | Out-Null
+          Set-Content -NoNewline -Path "$kdir\access_token" -Value $env:KAGGLE_API_TOKEN
+          [Environment]::SetEnvironmentVariable('KAGGLE_API_TOKEN', $env:KAGGLE_API_TOKEN, 'Machine')
+          [Environment]::SetEnvironmentVariable('KAGGLE_USERNAME', $env:KAGGLE_USERNAME, 'Machine')
+          $env:KAGGLE_USERNAME = $env:KAGGLE_USERNAME
+          if (Test-Path (Join-Path $bridge 'setup.ps1')) {
+            try { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bridge 'setup.ps1') } catch { Write-Host "setup.ps1 said: $($_.Exception.Message)" }
+          }
+          Set-Location $bridge
+          python --version
+          python wasit.py --help 2>&1 | Select-Object -First 15 | Out-String | Write-Host
+          Write-Host "bridge ready at $bridge"
+
       - name: Finish the first logon before anyone connects
         continue-on-error: true
         shell: pwsh
@@ -129,8 +166,8 @@ jobs:
           $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
           $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
           foreach ($d in $devices) {
-            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("bebo")) { continue }
-            if ($d.hostname -eq 'bebo') { continue }
+            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith("${{ inputs.node_name }}")) { continue }
+            if ($d.hostname -eq '${{ inputs.node_name }}') { continue }
             $stale = $true
             if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-5) } catch { $stale = $true } }
             if ($stale) {
@@ -148,7 +185,7 @@ jobs:
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
           Start-Sleep -Seconds 5
-          & $ts up --authkey=$env:TS_AUTHKEY --hostname=bebo --unattended --accept-routes
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=${{ inputs.node_name }} --unattended --accept-routes
           $ip = $null
           for ($i = 0; $i -lt 30; $i++) {
             $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -157,7 +194,7 @@ jobs:
           }
           if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
           "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "On the tailnet as bebo ($ip)."
+          "On the tailnet as ${{ inputs.node_name }} ($ip)."
 
       - name: Prove Remote Desktop is live
         continue-on-error: true
@@ -172,6 +209,22 @@ jobs:
           Write-Host "sessions on this machine:"
           quser 2>&1 | Out-String | Write-Host
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
+
+      - name: One real job through the bridge
+        continue-on-error: true
+        shell: pwsh
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+        run: |
+          $bridge = Get-ChildItem "C:\Users\desk\wasit" -Directory | Select-Object -First 1
+          if ($bridge) { Set-Location $bridge.FullName } else { Set-Location "C:\Users\desk\wasit" }
+          Write-Host "--- sending hello to the T4 ---"
+          python wasit.py run jobs\hello.py --timeout 1200 2>&1 | Out-String | Write-Host
+          Write-Host "--- what came back ---"
+          Get-ChildItem -Recurse -Path .\wasit_out -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table | Out-String | Write-Host
+          Write-Host "--- this machine's own CPU numbers ---"
+          python bench.py --cpu 2>&1 | Out-String | Write-Host
 
       - name: Keep the session open, and hand over to the next one
         if: always()
