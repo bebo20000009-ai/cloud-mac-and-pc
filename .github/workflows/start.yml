@@ -93,8 +93,9 @@ jobs:
             Expand-Archive -Path $zip -DestinationPath "C:\restore" -Force
           }
           # the archive holds the profile at ...\Users\desk; put it back where Windows expects it
-          $cand = Get-ChildItem "C:\restore" -Recurse -Directory -Filter 'desk' -ErrorAction SilentlyContinue |
-                  Where-Object { $_.FullName -match '\\Users\\desk$' } | Select-Object -First 1
+          $cand = $null
+          if (Test-Path 'C:\restore\desk') { $cand = Get-Item 'C:\restore\desk' }
+          if (-not $cand) { $cand = Get-ChildItem "C:\restore" -Recurse -Directory -Filter 'desk' -ErrorAction SilentlyContinue | Select-Object -First 1 }
           if ($cand) {
             Write-Host "restoring from $($cand.FullName)"
             robocopy $cand.FullName 'C:\Users\desk' /E /R:0 /W:0 /NFL /NDL /NP /XJ | Out-Null
