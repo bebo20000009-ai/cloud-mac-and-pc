@@ -1,0 +1,42 @@
+name: latency-probe
+run-name: latency probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - name: Where is this machine
+        shell: pwsh
+        run: |
+          $ip = (Invoke-RestMethod -Uri 'https://ipinfo.io/json' -TimeoutSec 20)
+          "public: $($ip.ip) $($ip.city), $($ip.region), $($ip.country) org=$($ip.org) tz=$($ip.timezone)" | Write-Host
+          "runner name: $env:RUNNER_NAME" | Write-Host
+          Get-CimInstance Win32_Processor | Select-Object Name | Format-List | Out-String | Write-Host
+
+      - name: Join the tailnet and measure the path to his tablet
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          Start-Sleep -Seconds 5
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=probe-1 --unattended --accept-routes 2>&1 | Out-String | Write-Host
+          Start-Sleep -Seconds 8
+          & $ts status 2>&1 | Out-String | Write-Host
+          "--- netcheck ---" | Write-Host
+          & $ts netcheck 2>&1 | Out-String | Write-Host
+          "--- ping the tablet ---" | Write-Host
+          & $ts ping --c 5 --timeout 5s bebs-tab-a9 2>&1 | Out-String | Write-Host
+          "--- ping the windows machine ---" | Write-Host
+          & $ts ping --c 5 --timeout 5s bebo 2>&1 | Out-String | Write-Host
+          "--- icmp ---" | Write-Host
+          ping -n 4 100.110.159.13 2>&1 | Out-String | Write-Host
+          & $ts down 2>&1 | Out-String | Write-Host
