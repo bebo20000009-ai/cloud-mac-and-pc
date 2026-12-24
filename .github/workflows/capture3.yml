@@ -1,0 +1,74 @@
+name: capture-rdp
+run-name: capture inside a 1920x1200 RDP session
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open an RDP session to this machine at 1920x1200
+        shell: pwsh
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          $pw = ConvertTo-SecureString 'Cap!Passw0rd2026' -AsPlainText -Force
+          if (-not (Get-LocalUser -Name 'cap' -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name 'cap' -Password $pw -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          } else { Set-LocalUser -Name 'cap' -Password $pw }
+          foreach ($g in @('Administrators','Remote Desktop Users')) {
+            $m = Get-LocalGroupMember -Group $g -ErrorAction SilentlyContinue
+            if (-not ($m.Name -match '\\cap$')) { Add-LocalGroupMember -Group $g -Member 'cap' -ErrorAction SilentlyContinue }
+          }
+          Restart-Service TermService -Force
+          Start-Sleep -Seconds 3
+          cmdkey /generic:TERMSRV/127.0.0.1 /user:"$env:COMPUTERNAME\cap" /pass:'Cap!Passw0rd2026' | Out-Null
+          Start-Process 'mstsc.exe' -ArgumentList '/v:127.0.0.1','/w:1920','/h:1200','/admin'
+          Start-Sleep -Seconds 30
+          qwinsta | Out-String | Write-Host
+
+      - name: Run the capture script inside that session
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o C:\psexec.exe https://live.sysinternals.com/PsExec64.exe
+          $lines = (qwinsta | Out-String) -split "`n"
+          $sid = $null
+          foreach ($l in $lines) {
+            if ($l -match 'rdp-tcp#\d+' -and $l -match '\s(\d+)\s+Active') { $sid = $matches[1] }
+          }
+          if (-not $sid) { Write-Host "no active rdp session found"; qwinsta | Out-String | Write-Host; throw "no rdp session" }
+          Write-Host "rdp session id: $sid"
+          New-Item -ItemType Directory -Force C:\cap | Out-Null
+          Copy-Item .github\scripts\nizam-capture.ps1 C:\cap\capture.ps1 -Force
+          & C:\psexec.exe -accepteula -nobanner -i $sid -d powershell -NoProfile -ExecutionPolicy Bypass -File C:\cap\capture.ps1 | Out-String | Write-Host
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 15
+            $found = Get-ChildItem 'C:\Users\cap\AppData\Local\Temp\nizam-capture.zip' -ErrorAction SilentlyContinue
+            if ($found) { Write-Host ("zip found: {0} MB" -f [math]::Round($found.Length/1MB,1)); break }
+            Write-Host "waiting for the capture ($i)"
+          }
+          if (-not $found) { throw "the capture did not finish" }
+          Copy-Item $found.FullName C:\nizam-capture.zip -Force
+          Get-Content 'C:\Users\cap\AppData\Local\Temp\nizam-capture\capture-log.txt' -ErrorAction SilentlyContinue | Out-String | Write-Host
+
+      - name: Upload
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          if (-not (Test-Path C:\nizam-capture.zip)) { throw "nothing to upload" }
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "capture" }
+          $rel = $null
+          try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/tags/capture" -Headers $h } catch {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases" -Headers $h -Body (@{ tag_name = 'capture'; name = 'capture'; body = 'Windows 11 shell capture' } | ConvertTo-Json)
+          }
+          foreach ($a in $rel.assets) { if ($a.name -eq 'nizam-rdp-capture.zip') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/bebo20000009-ai/desk-work/releases/assets/$($a.id)" -Headers $h } catch { } } }
+          $up = "https://uploads.github.com/repos/bebo20000009-ai/desk-work/releases/$($rel.id)/assets?name=nizam-rdp-capture.zip"
+          & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: capture" --data-binary "@C:\nizam-capture.zip" $up | Out-String | Write-Host
