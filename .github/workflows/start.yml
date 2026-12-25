@@ -320,6 +320,11 @@ jobs:
             }
 
             # copy the profile to a staging folder first: open files are skipped, not fatal
+            Say ("logged in sessions: " + ((quser 2>&1 | Out-String).Trim()))
+            Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+              $sz = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+              Say ("profile {0}: {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
+            }
             $stage = "C:\snap"
             if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
             $skip = @('AppData\Local\Temp','AppData\Local\Microsoft\Windows\INetCache','AppData\Local\Packages','AppData\Local\CrashDumps','AppData\Local\Google\Chrome\User Data\Default\Cache','AppData\Local\Google\Chrome\User Data\Default\Code Cache')
