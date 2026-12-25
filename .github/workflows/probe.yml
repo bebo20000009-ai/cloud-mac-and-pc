@@ -1,0 +1,35 @@
+name: probe-rdp
+run-name: probe rdp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - name: Join the tailnet and test 3389 on bebo
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          Start-Sleep -Seconds 4
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=probe-1 --unattended --accept-routes 2>&1 | Out-String | Write-Host
+          Start-Sleep -Seconds 10
+          "--- status ---" | Write-Host
+          & $ts status 2>&1 | Out-String | Write-Host
+          "--- ping bebo ---" | Write-Host
+          & $ts ping --c 4 --timeout 5s bebo 2>&1 | Out-String | Write-Host
+          "--- tcp 3389 ---" | Write-Host
+          $r = Test-NetConnection -ComputerName bebo.tail7714b6.ts.net -Port 3389 -WarningAction SilentlyContinue
+          "resolved: $($r.RemoteAddress)" | Write-Host
+          "tcp3389: $($r.TcpTestSucceeded)" | Write-Host
+          $r2 = Test-NetConnection -ComputerName bebo -Port 3389 -WarningAction SilentlyContinue
+          "tcp3389_by_short_name: $($r2.TcpTestSucceeded)" | Write-Host
+          & $ts down 2>&1 | Out-String | Write-Host
