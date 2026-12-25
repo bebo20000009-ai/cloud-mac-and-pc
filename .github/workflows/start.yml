@@ -68,6 +68,7 @@ jobs:
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Continue'
           $t0 = Get-Date
           if (-not $env:WORK_TOKEN) { Write-Host "no WORK_TOKEN, skipping restore"; exit 0 }
           $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
@@ -98,6 +99,7 @@ jobs:
         env:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Continue'
           if (-not $env:RDP_PASSWORD) { throw "The RDP_PASSWORD repository secret is not set." }
           "::add-mask::$env:RDP_PASSWORD"
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
@@ -126,6 +128,7 @@ jobs:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Continue'
           New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Out-Null
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name 'DisablePrivacyExperience' -Value 1 -Type DWord
           New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force | Out-Null
@@ -193,6 +196,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           $list = (Get-ChildItem 'C:\Users' -Recurse -Depth 2 -Filter 'desk-apps.json' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           if (-not $list -or -not (Test-Path $list)) { Write-Host "no saved app list"; exit 0 }
           Write-Host "app list at $list"
@@ -294,6 +298,7 @@ jobs:
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Continue'
           $total = [int]$env:SESSION_MINUTES
           $lead = 60
           $work = $total - $lead
