@@ -1,0 +1,86 @@
+name: logon-snippet
+run-name: logon snippet
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  t:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - name: Parse and run the logon step
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+          SNAP_REPO: bebo20000009-ai/desk-work
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $null = [System.Management.Automation.Language.Parser]::ParseInput((Get-Content -Raw -LiteralPath "$env:GITHUB_WORKSPACE\x.ps1" -ErrorAction SilentlyContinue), [ref]$null, [ref]$null)
+          New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name 'DisablePrivacyExperience' -Value 1 -Type DWord
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Name 'DisableVoice' -Value 1 -Type DWord
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE' -Name 'UnattendCreatedUser' -Value 1 -Type DWord
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential('desk', $secure)
+          try {
+            Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -Credential $cred -Wait -ErrorAction Stop
+            Write-Host "started one process as desk, which creates the profile"
+          } catch { Write-Host "could not start a process as desk: $($_.Exception.Message)" }
+          Start-Sleep -Seconds 5
+          $hive = "C:\Users\desk\NTUSER.DAT"
+          if (Test-Path $hive) {
+            reg load 'HKU\desk' $hive 2>&1 | Out-Null
+            New-Item -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Force -ErrorAction SilentlyContinue | Out-Null
+            Set-ItemProperty -Path 'Registry::HKEY_USERS\desk\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            reg unload 'HKU\desk' 2>&1 | Out-Null
+            Write-Host "desk user settings written"
+          } else { Write-Host "no desk profile yet" }
+
+          # where Windows actually put the desk user's profile
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          if (-not $target) {
+            $cands = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }
+            if ($cands) { $target = ($cands | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          Write-Host "PROFILE_PATH=$target"
+
+          # put the snapshot's files into that profile
+          if (Test-Path 'C:\restore') {
+            $src = Get-ChildItem 'C:\restore' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($src) {
+              Write-Host "copying $($src.FullName) into $target"
+              robocopy $src.FullName $target /E /R:0 /W:0 /NFL /NDL /NP /XJ | Out-Null
+              Write-Host "profile copy exit $LASTEXITCODE"
+            }
+          }
+          $proof = "missing"
+          $pf = Join-Path $target 'snapshot-proof.txt'
+          if (Test-Path $pf) { $proof = (Get-Content $pf -Raw).Trim(); Write-Host "proof marker: $proof" }
+          $sz = (Get-ChildItem $target -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+          Write-Host ("profile after restore: {0} GB at {1}" -f [math]::Round($sz/1GB,2), $target)
+          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; profile_path = $target; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof; snapshot_mb = $env:RESTORE_DOWNLOAD_MB; download_seconds = $env:RESTORE_DOWNLOAD_SECONDS; apps_list = (Test-Path (Join-Path $target 'desk-apps.json')) } | ConvertTo-Json
+          try {
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
+            $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $existing = $null
+            try { $existing = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr).sha } catch { }
+            $put = @{ message = "restore record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
+            if ($existing) { $put.sha = $existing }
+            Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr -Body ($put | ConvertTo-Json) | Out-Null
+            Write-Host "restore record written"
+          } catch { Write-Host "could not write the restore record: $($_.Exception.Message)" }
+
