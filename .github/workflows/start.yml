@@ -87,38 +87,11 @@ jobs:
           Write-Host "downloaded $mb MB"
           $z = "C:\Program Files\7-Zip\7z.exe"
           if (Test-Path "C:\restore") { Remove-Item "C:\restore" -Recurse -Force -ErrorAction SilentlyContinue }
-          if (Test-Path $z) {
-            & $z x $zip "-oC:\restore" -y -bso0 -bsp0 | Out-Null
-          } else {
-            Expand-Archive -Path $zip -DestinationPath "C:\restore" -Force
-          }
-          # the archive holds the profile at ...\Users\desk; put it back where Windows expects it
-          $cand = $null
-          if (Test-Path 'C:\restore\desk') { $cand = Get-Item 'C:\restore\desk' }
-          if (-not $cand) { $cand = Get-ChildItem "C:\restore" -Recurse -Directory -Filter 'desk' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-          if ($cand) {
-            Write-Host "restoring from $($cand.FullName)"
-            robocopy $cand.FullName 'C:\Users\desk' /E /R:0 /W:0 /NFL /NDL /NP /XJ | Out-Null
-            Write-Host "robocopy exit $LASTEXITCODE"
-          } else { Write-Host "could not find Users\desk inside the archive" }
+          if (Test-Path $z) { & $z x $zip "-oC:\restore" -y -bso0 -bsp0 | Out-Null } else { Expand-Archive -Path $zip -DestinationPath "C:\restore" -Force }
           $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
-          Write-Host "RESTORE_SECONDS=$secs"
-          Write-Host "RESTORE_MB=$mb"
-          $proof = "missing"
-          if (Test-Path 'C:\Users\desk\snapshot-proof.txt') { $proof = (Get-Content 'C:\Users\desk\snapshot-proof.txt' -Raw).Trim(); Write-Host "proof marker came back: $proof" }
-          $sz = 0
-          if (Test-Path 'C:\Users\desk') {
-            $sz = (Get-ChildItem 'C:\Users\desk' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-            Write-Host ("profile on disk after restore: {0} GB" -f [math]::Round($sz/1GB,2))
-          }
-          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; snapshot_mb = $mb; restore_seconds = $secs; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof; apps_list = (Test-Path 'C:\Users\desk\desk-apps.json') } | ConvertTo-Json
-          $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
-          $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
-          $existing = $null
-          try { $existing = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr).sha } catch { }
-          $put = @{ message = "restore record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
-          if ($existing) { $put.sha = $existing }
-          try { Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr -Body ($put | ConvertTo-Json) | Out-Null; Write-Host "restore record written" } catch { Write-Host "could not write the restore record: $($_.Exception.Message)" }
+          "RESTORE_DOWNLOAD_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RESTORE_DOWNLOAD_SECONDS=$secs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "unpacked to C:\restore in $secs s; the copy into the profile happens after the profile exists"
 
       - name: Turn Remote Desktop on
         shell: pwsh
@@ -151,6 +124,7 @@ jobs:
         shell: pwsh
         env:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
           New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Out-Null
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name 'DisablePrivacyExperience' -Value 1 -Type DWord
@@ -175,12 +149,53 @@ jobs:
             Write-Host "desk user settings written"
           } else { Write-Host "no desk profile yet" }
 
+          # where Windows actually put the desk user's profile
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          if (-not $target) {
+            $cands = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }
+            if ($cands) { $target = ($cands | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          Write-Host "PROFILE_PATH=$target"
+
+          # put the snapshot's files into that profile
+          if (Test-Path 'C:\restore') {
+            $src = Get-ChildItem 'C:\restore' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($src) {
+              Write-Host "copying $($src.FullName) into $target"
+              robocopy $src.FullName $target /E /R:0 /W:0 /NFL /NDL /NP /XJ | Out-Null
+              Write-Host "profile copy exit $LASTEXITCODE"
+            }
+          }
+          $proof = "missing"
+          $pf = Join-Path $target 'snapshot-proof.txt'
+          if (Test-Path $pf) { $proof = (Get-Content $pf -Raw).Trim(); Write-Host "proof marker: $proof" }
+          $sz = (Get-ChildItem $target -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+          Write-Host ("profile after restore: {0} GB at {1}" -f [math]::Round($sz/1GB,2), $target)
+          $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; profile_path = $target; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof; snapshot_mb = $env:RESTORE_DOWNLOAD_MB; download_seconds = $env:RESTORE_DOWNLOAD_SECONDS; apps_list = (Test-Path (Join-Path $target 'desk-apps.json')) } | ConvertTo-Json
+          try {
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
+            $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $existing = $null
+            try { $existing = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr).sha } catch { }
+            $put = @{ message = "restore record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
+            if ($existing) { $put.sha = $existing }
+            Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr -Body ($put | ConvertTo-Json) | Out-Null
+            Write-Host "restore record written"
+          } catch { Write-Host "could not write the restore record: $($_.Exception.Message)" }
+
       - name: Put the apps back
         continue-on-error: true
         shell: pwsh
         run: |
-          $list = "C:\Users\desk\desk-apps.json"
-          if (-not (Test-Path $list)) { Write-Host "no saved app list"; exit 0 }
+          $list = (Get-ChildItem 'C:\Users' -Recurse -Depth 2 -Filter 'desk-apps.json' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $list -or -not (Test-Path $list)) { Write-Host "no saved app list"; exit 0 }
+          Write-Host "app list at $list"
           Write-Host "installing the saved apps in the background"
           Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
           Write-Host "winget import started"
@@ -273,14 +288,6 @@ jobs:
           Write-Host "RDP_3389=$($probe.TcpTestSucceeded)"
           if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
 
-      - name: Write the proof marker
-        shell: pwsh
-        run: |
-          $marker = "C:\Users\desk\snapshot-proof.txt"
-          New-Item -ItemType Directory -Force -Path "C:\Users\desk" | Out-Null
-          Set-Content -Path $marker -Value ("run ${{ github.run_id }} on ${{ inputs.node_name }} at $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))") -Encoding utf8
-          Write-Host "marker written to $marker"
-
       - name: Keep the session open, and save a snapshot an hour before the end
         if: always()
         shell: pwsh
@@ -301,16 +308,33 @@ jobs:
             function Say($m) { $m | Out-String | Tee-Object -FilePath $log -Append | Write-Host }
 
             # app list, kept inside the profile so it rides in the archive
+            # where the desk user's profile really is
+            $target = $null
+            $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+              $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+              if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+            }
+            if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+            if (-not $target) {
+              $cands = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }
+              if ($cands) { $target = ($cands | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+            }
+            if (-not $target) { $target = 'C:\Users\desk' }
+            Say "PROFILE_PATH=$target"
+            $sz0 = (Get-ChildItem $target -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            Say ("profile before snapshot: {0} GB" -f [math]::Round($sz0/1GB,2))
+            Set-Content -Path (Join-Path $target 'snapshot-proof.txt') -Value ("run ${{ github.run_id }} on ${{ inputs.node_name }} at $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))") -Encoding utf8
+
             $wg = (Get-Command winget -ErrorAction SilentlyContinue).Source
             if (-not $wg) { foreach ($c in @("C:\Users\$env:USERNAME\AppData\Local\Microsoft\WindowsApps\winget.exe", 'C:\Program Files\WindowsApps\winget.exe')) { if (Test-Path $c) { $wg = $c; break } } }
             if ($wg) {
-              try { $w = & $wg export -o "C:\Users\desk\desk-apps.json" --accept-source-agreements 2>&1 | Out-String; Say "winget export: $w" } catch { Say "winget export failed: $($_.Exception.Message)" }
+              try { $w = & $wg export -o (Join-Path $target 'desk-apps.json') --accept-source-agreements 2>&1 | Out-String; Say "winget export: $w" } catch { Say "winget export failed: $($_.Exception.Message)" }
             } else { Say "winget is not on this machine; app list not saved" }
 
             if ("${{ inputs.fill_gb }}" -ne "0") {
               $g = [double]"${{ inputs.fill_gb }}"
               Say "writing $g GB of filler into the profile for a real measurement"
-              $f = "C:\Users\desk\Documents\fill"
+              $f = Join-Path $target 'Documents\fill' 
               New-Item -ItemType Directory -Force -Path $f | Out-Null
               $chunk = New-Object byte[] (8MB)
               (New-Object Random).NextBytes($chunk)
@@ -329,8 +353,8 @@ jobs:
             if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
             $skip = @('AppData\Local\Temp','AppData\Local\Microsoft\Windows\INetCache','AppData\Local\Packages','AppData\Local\CrashDumps','AppData\Local\Google\Chrome\User Data\Default\Cache','AppData\Local\Google\Chrome\User Data\Default\Code Cache')
             $xd = @()
-            foreach ($d in $skip) { $xd += "/XD"; $xd += "C:\Users\desk\$d" }
-            $rc = Start-Process -FilePath 'robocopy.exe' -ArgumentList (@('C:\Users\desk', "$stage\Users\desk", '/E', '/R:0', '/W:0', '/XJ', '/NFL', '/NDL', '/NP') + $xd) -Wait -PassThru -NoNewWindow
+            foreach ($d in $skip) { $xd += "/XD"; $xd += (Join-Path $target $d) }
+            $rc = Start-Process -FilePath 'robocopy.exe' -ArgumentList (@($target, "$stage\Users\desk", '/E', '/R:0', '/W:0', '/XJ', '/NFL', '/NDL', '/NP') + $xd) -Wait -PassThru -NoNewWindow
             Say "robocopy exit $($rc.ExitCode)"
             $staged = (Get-ChildItem "$stage\Users\desk" -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum)
             Say ("staged: {0} files, {1} GB" -f $staged.Count, [math]::Round($staged.Sum/1GB,2))
@@ -368,7 +392,7 @@ jobs:
               Say ("upload: " + $res.Substring(0, [Math]::Min(600, $res.Length)))
               $upSecs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
               Say "SNAPSHOT_MB=$mb SNAPSHOT_TOTAL_SECONDS=$upSecs"
-              $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); mb = $mb; gb = $gb; pack_seconds = $packSecs; total_seconds = $upSecs; files = $staged.Count; run_id = "${{ github.run_id }}"; minutes = $total } | ConvertTo-Json
+              $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); mb = $mb; gb = $gb; pack_seconds = $packSecs; total_seconds = $upSecs; files = $staged.Count; run_id = "${{ github.run_id }}"; minutes = $total; profile_path = $target } | ConvertTo-Json
               $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
               $p = @{ message = "snapshot record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
               $sha = $null
