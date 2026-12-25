@@ -1,0 +1,35 @@
+name: profile-snippet
+run-name: profile snippet
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  t:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - name: Resolve the desk profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          "listed: $($listed -join ', ')" | Write-Host
+          if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          if (-not $target) {
+            $cands = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }
+            if ($cands) { $target = ($cands | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          "PROFILE_PATH=$target" | Write-Host
+          "exists: $(Test-Path $target)" | Write-Host
+          $sz = (Get-ChildItem $target -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+          "size: $([math]::Round($sz/1MB,1)) MB" | Write-Host
+          exit 0
