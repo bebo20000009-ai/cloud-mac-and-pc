@@ -78,17 +78,28 @@ jobs:
             Write-Host "no snapshot yet: $($_.Exception.Message)"
             exit 0
           }
-          $asset = $rel.assets | Where-Object { $_.name -like 'desk-profile*' } | Select-Object -First 1
-          if (-not $asset) { Write-Host "release exists but has no profile asset"; exit 0 }
-          Write-Host ("snapshot asset: {0} {1} MB, uploaded {2}" -f $asset.name, [math]::Round($asset.size/1MB,1), $asset.updated_at)
-          $zip = "C:\snap-download.7z"
+          $assets = @($rel.assets | Where-Object { $_.name -like 'desk-profile*' } | Sort-Object name)
+          if ($assets.Count -eq 0) { Write-Host "release exists but has no profile asset"; exit 0 }
+          $dir = "C:\snap-parts"
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $dl = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/octet-stream"; "User-Agent" = "desk-start" }
-          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($asset.id)" -Headers $dl -OutFile $zip
-          $mb = [math]::Round((Get-Item $zip).Length/1MB,1)
-          Write-Host "downloaded $mb MB"
+          $total = 0
+          foreach ($a in $assets) {
+            $dest = Join-Path $dir $a.name
+            Invoke-WebRequest -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($a.id)" -Headers $dl -OutFile $dest
+            $total += (Get-Item $dest).Length
+            Write-Host ("part {0}: {1} MB" -f $a.name, [math]::Round((Get-Item $dest).Length/1MB,1))
+          }
+          $mb = [math]::Round($total/1MB,1)
+          Write-Host "downloaded $mb MB in $($assets.Count) part(s)"
+          $zip = Join-Path $dir $assets[0].name
           $z = "C:\Program Files\7-Zip\7z.exe"
           if (Test-Path "C:\restore") { Remove-Item "C:\restore" -Recurse -Force -ErrorAction SilentlyContinue }
           if (Test-Path $z) { & $z x $zip "-oC:\restore" -y -bso0 -bsp0 | Out-Null } else { Expand-Archive -Path $zip -DestinationPath "C:\restore" -Force }
+          $rest = Get-ChildItem "C:\restore" -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
+          Write-Host ("restored: {0} files, {1} GB" -f $rest.Count, [math]::Round($rest.Sum/1GB,2))
+          if (Test-Path "C:\restore\Users\desk\snapshot-proof.txt") { Write-Host ("proof: " + (Get-Content "C:\restore\Users\desk\snapshot-proof.txt" -Raw).Trim()) }
           $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
           "RESTORE_DOWNLOAD_MB=$mb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RESTORE_DOWNLOAD_SECONDS=$secs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -182,6 +193,247 @@ jobs:
           Write-Host ("profile after restore: {0} GB at {1}" -f [math]::Round($sz/1GB,2), $target)
           $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); run_id = "${{ github.run_id }}"; node = "${{ inputs.node_name }}"; profile_path = $target; profile_gb = [math]::Round($sz/1GB,2); proof_marker = $proof; snapshot_mb = $env:RESTORE_DOWNLOAD_MB; download_seconds = $env:RESTORE_DOWNLOAD_SECONDS; apps_list = (Test-Path (Join-Path $target 'desk-apps.json')) } | ConvertTo-Json
           try {
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
+            $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $existing = $null
+            try { $existing = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr).sha } catch { }
+            $put = @{ message = "restore record $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = $b64; branch = 'main' }
+            if ($existing) { $put.sha = $existing }
+            Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/restore.json" -Headers $hdr -Body ($put | ConvertTo-Json) | Out-Null
+            Write-Host "restore record written"
+          } catch { Write-Host "could not write the restore record: $($_.Exception.Message)" }
+
+      - name: Put the apps back
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $list = (Get-ChildItem 'C:\Users' -Recurse -Depth 2 -Filter 'desk-apps.json' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $list -or -not (Test-Path $list)) { Write-Host "no saved app list"; exit 0 }
+          Write-Host "app list at $list"
+          Write-Host "installing the saved apps in the background"
+          Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
+          Write-Host "winget import started"
+
+      - name: Free up the machine's name
+        continue-on-error: true
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          if (-not $env:TS_API_TOKEN) { Write-Host "No TS_API_TOKEN secret; the node may come up with a suffix."; exit 0 }
+          $target = "${{ inputs.node_name }}"
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN" }
+          $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+          foreach ($d in $devices) {
+            if (-not $d.hostname -or -not $d.hostname.ToLower().StartsWith($target.ToLower())) { continue }
+            if ($d.name -eq $target -and $d.hostname -eq $target) {
+              $stale = $true
+              if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddSeconds(-60) } catch { $stale = $true } }
+              if (-not $stale) { Write-Host "$target is still connected; leaving it"; continue }
+            }
+            try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed old node $($d.name)" } catch { Write-Host "could not remove $($d.name): $($_.Exception.Message)" }
+          }
+
+      - name: Join the tailnet
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if (-not $env:TS_AUTHKEY) { throw "The TS_AUTHKEY repository secret is not set." }
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          if (-not (Test-Path $ts)) { throw "Tailscale did not install." }
+          Start-Sleep -Seconds 3
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=${{ inputs.node_name }} --unattended --accept-routes
+          $ip = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
+            if ($ip) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ip) { & $ts status; throw "No tailnet address was assigned." }
+          "TS_IP=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "On the tailnet as ${{ inputs.node_name }} ($ip)."
+
+      - name: Make sure the machine answers to its own name
+        shell: pwsh
+        env:
+          TS_API_TOKEN: ${{ secrets.TS_API_TOKEN }}
+        run: |
+          $target = "${{ inputs.node_name }}"
+          $ip = $env:TS_IP
+          if (-not $env:TS_API_TOKEN) { Write-Host "no TS_API_TOKEN; leaving the name as it came up"; exit 0 }
+          $h = @{ Authorization = "Bearer $env:TS_API_TOKEN"; "Content-Type" = "application/json" }
+          for ($try = 1; $try -le 4; $try++) {
+            $devices = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices
+            $me = $devices | Where-Object { $_.addresses -contains $ip } | Select-Object -First 1
+            if (-not $me) { Start-Sleep -Seconds 2; continue }
+            if ($me.hostname -eq $target) { Write-Host "already named $target"; exit 0 }
+            foreach ($d in $devices) {
+              if ($d.id -eq $me.id) { continue }
+              if ($d.hostname -ne $target) { continue }
+              $stale = $true
+              if ($d.lastSeen) { try { $stale = ([datetime]$d.lastSeen).ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddMinutes(-2) } catch { $stale = $true } }
+              if ($stale) { try { Invoke-RestMethod -Method Delete -Uri "https://api.tailscale.com/api/v2/device/$($d.id)" -Headers $h; Write-Host "removed the stale $($d.name)" } catch { Write-Host "could not remove $($d.name): $($_.Exception.Message)" } }
+            }
+            try {
+              Invoke-RestMethod -Method Patch -Uri "https://api.tailscale.com/api/v2/device/$($me.id)" -Headers $h -Body (@{ name = $target } | ConvertTo-Json) | Out-Null
+              Start-Sleep -Seconds 2
+              $check = (Invoke-RestMethod -Uri "https://api.tailscale.com/api/v2/tailnet/-/devices" -Headers $h).devices | Where-Object { $_.id -eq $me.id }
+              if ($check.hostname -eq $target) { Write-Host "renamed to $target"; exit 0 }
+              Write-Host "rename did not stick yet (try $try), hostname is $($check.hostname)"
+            } catch { Write-Host "rename failed (try $try): $($_.Exception.Message)" }
+            Start-Sleep -Seconds 3
+          }
+          Write-Host "WARNING: could not get the tailnet name $target; the machine is up as $($me.hostname)"
+
+      - name: Machine is ready
+        shell: pwsh
+        run: |
+          $ip = $env:TS_IP
+          $probe = Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue
+          for ($i = 0; $i -lt 20 -and -not $probe.TcpTestSucceeded; $i++) {
+            Start-Sleep -Seconds 3
+            $probe = Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue
+          }
+          Write-Host "READY_AT=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+          Write-Host "NODE=${{ inputs.node_name }}"
+          Write-Host "TAILNET_IP=$ip"
+          Write-Host "RDP_3389=$($probe.TcpTestSucceeded)"
+          if (-not $probe.TcpTestSucceeded) { throw "Port 3389 does not answer on $ip." }
+
+      - name: Keep the session open, and save a snapshot an hour before the end
+        if: always()
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $total = [int]$env:SESSION_MINUTES
+          $lead = 60
+          $work = $total - $lead
+          if ($work -lt 1) { $work = $total }
+          Write-Host "session $total minutes; snapshot at minute $work; cancel the run to end it early"
+          Start-Sleep -Seconds ($work * 60)
+
+          if ($env:WORK_TOKEN -and $total -gt 65) {
+            $t0 = Get-Date
+            $log = "C:\snap-log.txt"
+            "snapshot start $((Get-Date).ToUniversalTime().ToString('o'))" | Out-File -FilePath $log -Encoding utf8
+            function Say($m) { $m | Out-String | Tee-Object -FilePath $log -Append | Write-Host }
+
+            # app list, kept inside the profile so it rides in the archive
+            # where the desk user's profile really is
+            $target = $null
+            $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+              $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+              if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+            }
+            if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+            if (-not $target) {
+              $cands = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }
+              if ($cands) { $target = ($cands | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+            }
+            if (-not $target) { $target = 'C:\Users\desk' }
+            Say "PROFILE_PATH=$target"
+            $sz0 = (Get-ChildItem $target -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            Say ("profile before snapshot: {0} GB" -f [math]::Round($sz0/1GB,2))
+            Set-Content -Path (Join-Path $target 'snapshot-proof.txt') -Value ("run ${{ github.run_id }} on ${{ inputs.node_name }} at $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))") -Encoding utf8
+
+            $wg = (Get-Command winget -ErrorAction SilentlyContinue).Source
+            if (-not $wg) { foreach ($c in @("C:\Users\$env:USERNAME\AppData\Local\Microsoft\WindowsApps\winget.exe", 'C:\Program Files\WindowsApps\winget.exe')) { if (Test-Path $c) { $wg = $c; break } } }
+            if ($wg) {
+              try { $w = & $wg export -o (Join-Path $target 'desk-apps.json') --accept-source-agreements 2>&1 | Out-String; Say "winget export: $w" } catch { Say "winget export failed: $($_.Exception.Message)" }
+            } else { Say "winget is not on this machine; app list not saved" }
+
+            if ("${{ inputs.fill_gb }}" -ne "0") {
+              $g = [double]"${{ inputs.fill_gb }}"
+              Say "writing $g GB of filler into the profile for a real measurement"
+              $f = Join-Path $target 'Documents\fill' 
+              New-Item -ItemType Directory -Force -Path $f | Out-Null
+              $chunk = New-Object byte[] (8MB)
+              (New-Object Random).NextBytes($chunk)
+              $n = [int][math]::Ceiling(($g * 1GB) / $chunk.Length)
+              for ($i = 0; $i -lt $n; $i++) { [IO.File]::WriteAllBytes("$f\f$i.bin", $chunk) }
+              Say ("filler written: {0} files" -f $n)
+            }
+
+            # copy the profile to a staging folder first: open files are skipped, not fatal
+            Say ("logged in sessions: " + ((quser 2>&1 | Out-String).Trim()))
+            Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+              $sz = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+              Say ("profile {0}: {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
+            }
+            $stage = "C:\snap"
+            if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
+            $skip = @('AppData\Local\Temp','AppData\Local\Microsoft\Windows\INetCache','AppData\Local\Packages','AppData\Local\CrashDumps','AppData\Local\Google\Chrome\User Data\Default\Cache','AppData\Local\Google\Chrome\User Data\Default\Code Cache')
+            $xd = @()
+            foreach ($d in $skip) { $xd += "/XD"; $xd += (Join-Path $target $d) }
+            $rc = Start-Process -FilePath 'robocopy.exe' -ArgumentList (@($target, "$stage\Users\desk", '/E', '/R:0', '/W:0', '/XJ', '/NFL', '/NDL', '/NP') + $xd) -Wait -PassThru -NoNewWindow
+            Say "robocopy exit $($rc.ExitCode)"
+            $staged = (Get-ChildItem "$stage\Users\desk" -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum)
+            Say ("staged: {0} files, {1} GB" -f $staged.Count, [math]::Round($staged.Sum/1GB,2))
+
+            $z = "C:\Program Files\7-Zip\7z.exe"
+            $out = "C:\desk-profile.7z"
+            Get-ChildItem "C:\desk-profile.7z*" -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
+            if (Test-Path "C:\desk-profile.zip") { Remove-Item "C:\desk-profile.zip" -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $z) {
+              # volumes under the 2 GB release-asset limit: desk-profile.7z.001, .002, ...
+              $zo = & $z a -t7z -mx=1 -v1700m $out "$stage\Users\desk" 2>&1 | Out-String
+              Say ("7z exit {0}" -f $LASTEXITCODE)
+              Say ($zo.Substring(0, [Math]::Min(1500, $zo.Length)))
+            } else {
+              Compress-Archive -Path "$stage\Users\desk" -DestinationPath "C:\desk-profile.zip" -CompressionLevel Fastest -Force
+            }
+            $parts = @()
+            $parts += @(Get-ChildItem "C:\desk-profile.7z.*" -ErrorAction SilentlyContinue | Sort-Object Name)
+            if ($parts.Count -eq 0 -and (Test-Path "C:\desk-profile.7z")) { $parts = @(Get-Item "C:\desk-profile.7z") }
+            if ($parts.Count -eq 0 -and (Test-Path "C:\desk-profile.zip")) { $parts = @(Get-Item "C:\desk-profile.zip") }
+            if ($parts.Count -eq 0) { Say "no archive was produced"; }
+            else {
+              $bytes = ($parts | Measure-Object -Property Length -Sum).Sum
+              $mb = [math]::Round($bytes/1MB,1)
+              $gb = [math]::Round($bytes/1GB,2)
+              $packSecs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
+              Say ("archive: {0} MB in {1} part(s) after {2} s" -f $mb, $parts.Count, $packSecs)
+              foreach ($p in $parts) { if ($p.Length -gt 1900MB) { Say ("WARNING: part {0} is over the 2 GB asset limit" -f $p.Name) } }
+
+              $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+              $rel = $null
+              try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/tags/$env:SNAP_TAG" -Headers $h } catch {
+                $body = @{ tag_name = $env:SNAP_TAG; name = 'snapshot'; body = 'Latest Windows machine snapshot' } | ConvertTo-Json
+                $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases" -Headers $h -Body $body
+              }
+              # leftovers from an earlier half-finished attempt
+              foreach ($a in $rel.assets) { if ($a.name -like 'new-desk-profile*') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($a.id)" -Headers $h } catch { } } }
+              # upload the whole new set under a temporary prefix, so a failure leaves the old snapshot untouched
+              $uploaded = 0
+              $newIds = @()
+              foreach ($p in $parts) {
+                $tmpName = "new-" + $p.Name
+                $up = "https://uploads.github.com/repos/$env:SNAP_REPO/releases/$($rel.id)/assets?name=$tmpName"
+                $res = & curl.exe -sS -X POST -H "Authorization: Bearer $($env:WORK_TOKEN)" -H "Content-Type: application/octet-stream" -H "User-Agent: desk-start" --data-binary "@$($p.FullName)" $up 2>&1 | Out-String
+                Say ("upload {0} ({1} MB): {2}" -f $tmpName, [math]::Round($p.Length/1MB,1), $res.Substring(0, [Math]::Min(300, $res.Length)))
+                try { $obj = $res | ConvertFrom-Json } catch { $obj = $null }
+                if ($obj -and $obj.state) { $uploaded = $uploaded + 1; $newIds += [pscustomobject]@{ id = $obj.id; name = $p.Name } }
+              }
+              Say ("uploaded {0} of {1} part(s)" -f $uploaded, $parts.Count)
+              if ($uploaded -eq $parts.Count) {
+                # every part is safe in the release; only now drop the previous snapshot
+                foreach ($a in $rel.assets) { if ($a.name -like 'desk-profile*') { try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($a.id)" -Headers $h } catch { } } }
+                foreach ($n in $newIds) {
+                  $body = @{ name = $n.name } | ConvertTo-Json
+                  try { Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$env:SNAP_REPO/releases/assets/$($n.id)" -Headers $h -Body $body | Out-Null; Say ("renamed to " + $n.name) } catch { Say ("could not rename asset {0}: {1}" -f $n.id, $_.Exception.Message) }
+                }
+                Say "snapshot replaced"
+              } else {
+                Say "UPLOAD INCOMPLETE: the previous snapshot was left in place"
+              }
+              $upSecs = [math]::Round(((Get-Date) - $t0).TotalSeconds,1)
+              Say ("SNAPSHOT_MB={0} PARTS={1} UPLOADED={2} SNAPSHOT_TOTAL_SECONDS={3}" -f $mb, $parts.Count, $uploaded, $upSecs)
+              $rec = @{ at = (Get-Date).ToUniversalTime().ToString('o'); mb = $mb; gb = $gb; parts = $parts.Count; uploaded = $uploaded; pack_seconds = $packSecs; total_seconds = $upSecs; files = $staged.Count; run_id = "${{ github.run_id }}"; minutes = $total; profile_path = $target } | ConvertTo-Json
             $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rec))
             $hdr = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
             $existing = $null
