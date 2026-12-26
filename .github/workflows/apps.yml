@@ -1,0 +1,46 @@
+name: apps probe
+run-name: apps probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - name: list apps, audio, ports
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          $ErrorActionPreference='Continue'
+          "--- arch ---" | Write-Host
+          "proc=$env:PROCESSOR_ARCHITECTURE os64=$([System.Environment]::Is64BitOperatingSystem)" | Write-Host
+          "--- uninstall keys ---" | Write-Host
+          $keys = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          )
+          Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | Select-Object -ExpandProperty DisplayName | Sort-Object -Unique | ForEach-Object { "APP: $_" } | Write-Host
+          "--- host folders ---" | Write-Host
+          foreach ($p in @('C:\Program Files\Image-Line','C:\Program Files\REAPER (x64)','C:\Program Files\Common Files\VST3','C:\Program Files\VstPlugins','C:\Program Files (x86)\VstPlugins','C:\Program Files\Common Files\VST2','C:\Program Files\Ableton','C:\Program Files\Bitwig Studio')) { "PATH: $p = $(Test-Path $p)" | Write-Host }
+          "--- audio devices ---" | Write-Host
+          Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | ForEach-Object { "AUDIO: $($_.Name)" } | Write-Host
+          Get-Service Audiosrv -ErrorAction SilentlyContinue | ForEach-Object { "AUDIOSRV: $($_.Status)" } | Write-Host
+          "--- free space ---" | Write-Host
+          Get-PSDrive C | ForEach-Object { "DISK: free_gb=$([math]::Round($_.Free/1GB,1)) used_gb=$([math]::Round($_.Used/1GB,1))" } | Write-Host
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          Start-Sleep -Seconds 4
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=probe-2 --unattended --accept-routes 2>&1 | Out-String | Write-Host
+          Start-Sleep -Seconds 10
+          foreach ($port in 3389,445,135,5985,5900) {
+            $r = Test-NetConnection -ComputerName bebo.tail7714b6.ts.net -Port $port -WarningAction SilentlyContinue
+            "PORT: $port = $($r.TcpTestSucceeded)" | Write-Host
+          }
+          & $ts down 2>&1 | Out-String | Write-Host
