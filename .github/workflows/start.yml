@@ -233,6 +233,38 @@ jobs:
           Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
           Write-Host "winget import started"
 
+      - name: Nemotron runner
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $dir = 'C:\nemotron-runner'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+          foreach ($n in @('runner.js','config.json','start-runner.cmd')) {
+            try {
+              $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/nemotron/$n" -Headers $h
+              [IO.File]::WriteAllBytes((Join-Path $dir $n), [Convert]::FromBase64String(($r.content -replace '\s','')))
+              Write-Host ("wrote {0}: {1} bytes" -f $n, (Get-Item (Join-Path $dir $n)).Length)
+            } catch { Write-Host ("could not fetch {0}: {1}" -f $n, $_.Exception.Message) }
+          }
+          $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+          if (-not $node) { foreach ($c in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) { if (Test-Path $c) { $node = $c; break } } }
+          if ($node) { Write-Host ("node: {0} {1}" -f $node, (& $node -v)) } else { Write-Host "node: not found" }
+          if (-not $node) { Write-Host "no node on this machine, the runner is not started"; exit 0 }
+          $nodeDir = Split-Path $node -Parent
+          $boot = Join-Path $dir 'boot.cmd'
+          Set-Content -Path $boot -Encoding ascii -Value @('@echo off', ('set "PATH=' + $nodeDir + ';%PATH%"'), ('call "%~dp0start-runner.cmd"'))
+          schtasks /create /tn NemotronRunner /tr "$boot" /sc onlogon /ru desk /rp $env:RDP_PASSWORD /rl HIGHEST /f 2>&1 | Write-Host
+          schtasks /run /tn NemotronRunner 2>&1 | Write-Host
+          Start-Sleep -Seconds 25
+          $log = Join-Path $dir 'runner.log'
+          if (Test-Path $log) { Write-Host '--- runner.log ---'; Get-Content $log -Tail 40 | ForEach-Object { Write-Host $_ } } else { Write-Host 'runner.log: not created yet' }
+          if (Test-Path (Join-Path $dir 'token.txt')) { Write-Host ("token.txt: {0} bytes" -f (Get-Item (Join-Path $dir 'token.txt')).Length) } else { Write-Host 'token.txt: not present' }
+
       - name: Free up the machine's name
         continue-on-error: true
         shell: pwsh
