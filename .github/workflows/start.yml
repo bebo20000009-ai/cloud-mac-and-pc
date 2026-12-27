@@ -275,6 +275,21 @@ jobs:
           $log = Join-Path $dir 'runner.log'
           if (Test-Path $log) { Write-Host '--- runner.log ---'; Get-Content $log -Tail 40 | ForEach-Object { Write-Host $_ } } else { Write-Host 'runner.log: not created yet' }
           if (Test-Path (Join-Path $dir 'token.txt')) { Write-Host ("token.txt: {0} bytes" -f (Get-Item (Join-Path $dir 'token.txt')).Length) } else { Write-Host 'token.txt: not present' }
+          # the job log is only published when the run ends, so the runner's own log goes into the private repo
+          try {
+            $txt = ''
+            if (Test-Path $log) { $txt = (Get-Content $log -Raw) }
+            $head = "runner folder: $dir" + [Environment]::NewLine + "node: $node" + [Environment]::NewLine + "token: $((Test-Path (Join-Path $dir 'token.txt')))" + [Environment]::NewLine + '--- runner.log ---' + [Environment]::NewLine
+            $txt = $head + $txt
+            if ($txt.Length -gt 20000) { $txt = $txt.Substring($txt.Length - 20000) }
+            $hd = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $ex = $null
+            try { $ex = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/nemotron-log.txt" -Headers $hd).sha } catch { }
+            $put = @{ message = "nemotron log $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($txt)); branch = 'main' }
+            if ($ex) { $put.sha = $ex }
+            Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/nemotron-log.txt" -Headers $hd -Body ($put | ConvertTo-Json) | Out-Null
+            Write-Host 'nemotron log uploaded'
+          } catch { Write-Host "could not upload the log: $($_.Exception.Message)" }
 
       - name: Free up the machine's name
         continue-on-error: true
