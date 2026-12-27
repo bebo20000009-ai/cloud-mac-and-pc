@@ -255,12 +255,21 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           if (-not (Test-Path 'C:\nemotron-runner')) { try { New-Item -ItemType Junction -Path 'C:\nemotron-runner' -Target $dir | Out-Null; Write-Host 'junction C:\nemotron-runner created' } catch { Write-Host "no junction: $($_.Exception.Message)" } }
           $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
-          foreach ($n in @('runner.js','config.json','start-runner.cmd')) {
+          foreach ($n in @('runner.js','start-runner.cmd')) {
             try {
               $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/nemotron/$n" -Headers $h
               [IO.File]::WriteAllBytes((Join-Path $dir $n), [Convert]::FromBase64String(($r.content -replace '\s','')))
               Write-Host ("wrote {0}: {1} bytes" -f $n, (Get-Item (Join-Path $dir $n)).Length)
             } catch { Write-Host ("could not fetch {0}: {1}" -f $n, $_.Exception.Message) }
+          }
+          # the pairing code comes from a repository secret, never from a file in a repo
+          $code = "${{ secrets.NEMOTRON_CODE }}"
+          if ($code) {
+            $cfg = @{ url = 'wss://nemotron-agent.alien-relay-7k2.workers.dev/runner/ws'; code = $code; workdir = 'C:\nemotron-work'; name = 'bebo-cloud-windows' } | ConvertTo-Json
+            Set-Content -Path (Join-Path $dir 'config.json') -Value $cfg -Encoding utf8
+            Write-Host 'config.json written from the secret'
+          } else {
+            Write-Host 'no NEMOTRON_CODE secret: the runner has no pairing code'
           }
           $node = (Get-Command node -ErrorAction SilentlyContinue).Source
           if (-not $node) { foreach ($c in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) { if (Test-Path $c) { $node = $c; break } } }
