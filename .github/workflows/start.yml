@@ -241,8 +241,19 @@ jobs:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Continue'
-          $dir = 'C:\nemotron-runner'
+          # the daemon and its token have to live inside the profile, or the snapshot throws them away
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          if (-not $target) { $c = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }; if ($c) { $target = ($c | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p } }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          $dir = Join-Path $target 'nemotron-runner'
+          Write-Host "runner folder: $dir"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if (-not (Test-Path 'C:\nemotron-runner')) { try { New-Item -ItemType Junction -Path 'C:\nemotron-runner' -Target $dir | Out-Null; Write-Host 'junction C:\nemotron-runner created' } catch { Write-Host "no junction: $($_.Exception.Message)" } }
           $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
           foreach ($n in @('runner.js','config.json','start-runner.cmd')) {
             try {
