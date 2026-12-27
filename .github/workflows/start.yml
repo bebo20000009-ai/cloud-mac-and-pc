@@ -100,8 +100,13 @@ jobs:
           $rest = Get-ChildItem "C:\restore" -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
           Write-Host ("restored: {0} files, {1} GB" -f $rest.Count, [math]::Round($rest.Sum/1GB,2))
           if (Test-Path "C:\restore\Users\desk\snapshot-proof.txt") { Write-Host ("proof: " + (Get-Content "C:\restore\Users\desk\snapshot-proof.txt" -Raw).Trim()) }
-          $root = "C:\restore\Users\desk"
-          if (Test-Path $root) {
+          $root = $null
+          if (Test-Path 'C:\restore') {
+            $first = Get-ChildItem 'C:\restore' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($first) { $root = $first.FullName }
+          }
+          if ($root) {
+            Write-Host "archive root: $root"
             Write-Host "--- what came back in the profile ---"
             Get-ChildItem $root -Force -ErrorAction SilentlyContinue | Sort-Object PSIsContainer -Descending | Select-Object -First 30 | ForEach-Object { Write-Host ("  {0}  {1}" -f $_.Name, $(if ($_.PSIsContainer) { "folder" } else { "$($_.Length) bytes" })) }
             foreach ($d in @('Desktop','Documents','Downloads','Music','Videos','Pictures')) {
