@@ -78,14 +78,14 @@
   },
   {
    "name": "sqlite",
-   "command": "uvx",
+   "command": "npx",
    "args": [
-    "mcp-server-sqlite",
-    "--db-path",
+    "-y",
+    "mcp-server-sqlite-npx",
     "${MCP_WORKSPACE}/db.sqlite"
    ],
    "autostart": true,
-   "note": "sqlite file in the workspace"
+   "note": "sqlite file in the workspace; read_query/write_query/list_tables"
   },
   {
    "name": "desktop-commander",
@@ -111,6 +111,20 @@
    "needs": [
     "a browser: build the image with WITH_BROWSER=1"
    ]
+  },
+  {
+   "name": "puppeteer",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-puppeteer"
+   ],
+   "autostart": false,
+   "needs": [
+    "a browser build (WITH_BROWSER=1)",
+    "about 400 MB RAM on its own"
+   ],
+   "note": "not started by default: Chromium plus a page needs more than the 512 MB free tier has"
   },
   {
    "name": "github",
