@@ -1,0 +1,97 @@
+name: jan-probe2
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        required: true
+        default: "Qwen/Qwen3-1.7B-GGUF"
+        type: string
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - name: Install Jan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $o='C:\Jan-setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/janhq/jan/releases/download/v0.8.8/Jan_0.8.8_arm64-setup.exe' -OutFile $o -UseBasicParsing -TimeoutSec 900
+          $p = Start-Process -FilePath $o -ArgumentList '/S' -Wait -PassThru
+          "installer exit $($p.ExitCode)"
+          $d = "$env:LOCALAPPDATA\Programs\Jan"
+          "--- top of $d ---"; Get-ChildItem $d -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name) $([math]::Round($_.Length/1MB,1))MB" }
+          "--- resources ---"; Get-ChildItem "$d\resources" -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name) $([math]::Round($_.Length/1MB,1))MB" }
+          "--- any exe named like jan (depth 3) ---"
+          Get-ChildItem $d -Recurse -Depth 3 -Filter '*.exe' -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName) $([math]::Round($_.Length/1MB,1))MB" }
+          "--- settings.json ---"; Get-Content "$env:APPDATA\Jan\settings.json" -ErrorAction SilentlyContinue
+          "--- data folder (2 levels) ---"; Get-ChildItem "$env:APPDATA\Jan" -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName.Replace($env:APPDATA,'%APPDATA%'))" }
+
+      - name: Launch the app once and look for the CLI
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $exe = "$env:LOCALAPPDATA\Programs\Jan\Jan-Desktop.exe"
+          if (-not (Test-Path $exe)) { "no app at $exe"; exit 0 }
+          Start-Process -FilePath $exe
+          for ($i=0; $i -lt 12; $i++) {
+            Start-Sleep -Seconds 10
+            $procs = Get-Process | Where-Object { $_.ProcessName -match 'jan|llama|bun|uv' } | ForEach-Object { "$($_.ProcessName):$([math]::Round($_.WorkingSet64/1MB,0))MB" }
+            $ports = (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 1337,6767,8080 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ','
+            "t=$((($i+1)*10))s procs=[$($procs -join ' ')] listening=[$ports]"
+            $cli = Get-ChildItem 'C:\Users','C:\Program Files' -Recurse -Filter 'jan.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cli) { "CLI FOUND: $($cli.FullName)"; break }
+          }
+          "--- settings.json after launch ---"; Get-Content "$env:APPDATA\Jan\settings.json" -ErrorAction SilentlyContinue
+          "--- app data tree ---"; Get-ChildItem "$env:APPDATA\Jan" -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object { "  $($_.FullName.Replace($env:APPDATA,'%APPDATA%'))" }
+
+      - name: Serve through the CLI if it exists
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $cli = Get-ChildItem 'C:\Users','C:\Program Files' -Recurse -Filter 'jan.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cli) { "no jan.exe CLI on this machine"; exit 0 }
+          & $cli.FullName --version 2>&1 | ForEach-Object { "version: $_" }
+          & $cli.FullName models list 2>&1 | Select-Object -First 20 | ForEach-Object { "models: $_" }
+          Start-Process -FilePath $cli.FullName -ArgumentList @('serve','${{ inputs.model }}','--port','1337','--detach','--timeout','900') -RedirectStandardOutput 'C:\jan-serve.out' -RedirectStandardError 'C:\jan-serve.err' -NoNewWindow
+          $ok=$false
+          for ($i=0; $i -lt 50; $i++) {
+            Start-Sleep -Seconds 5
+            try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -TimeoutSec 5; "models up after $((($i+1)*5)) s"; ($m | ConvertTo-Json -Depth 5 -Compress); $ok=$true; break } catch { }
+          }
+          if (-not $ok) { "server never answered on 1337" }
+          "--- serve.out ---"; Get-Content 'C:\jan-serve.out' -Tail 25 -ErrorAction SilentlyContinue
+          "--- serve.err ---"; Get-Content 'C:\jan-serve.err' -Tail 25 -ErrorAction SilentlyContinue
+          if ($ok) {
+            $id = (Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -TimeoutSec 10).data[0].id
+            "model id: $id"
+            $body = @{ model=$id; messages=@(@{role='user';content='Say one short sentence about Cairo.'}); max_tokens=60; temperature=0.2 } | ConvertTo-Json -Depth 6
+            $sw=[Diagnostics.Stopwatch]::StartNew()
+            try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 600; $sw.Stop(); "elapsed=$([math]::Round($sw.Elapsed.TotalSeconds,1))s"; "reply=" + $r.choices[0].message.content; "usage=" + ($r.usage|ConvertTo-Json -Compress) } catch { "completion failed: $($_.Exception.Message)" }
+            "--- model folder ---"; Get-ChildItem "$env:APPDATA\Jan" -Recurse -Filter '*.gguf' -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName) $([math]::Round($_.Length/1MB,1))MB" }
+          }
+
+      - name: Is Tailscale Funnel allowed here
+        continue-on-error: true
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          $ErrorActionPreference='Continue'
+          if (-not $env:TS_AUTHKEY) { "no TS_AUTHKEY secret in this repo"; exit 0 }
+          choco install tailscale -y --no-progress | Out-Null
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          & $ts up --authkey=$env:TS_AUTHKEY --hostname=jan-probe --unattended --accept-routes 2>&1 | ForEach-Object { "up: $_" }
+          Start-Sleep -Seconds 5
+          & $ts status 2>&1 | Select-Object -First 5 | ForEach-Object { "status: $_" }
+          "--- funnel on 1337 ---"
+          & $ts funnel --bg 1337 2>&1 | ForEach-Object { "funnel: $_" }
+          & $ts funnel status 2>&1 | ForEach-Object { "funnel-status: $_" }
+          $dns = (& $ts status --json 2>$null | ConvertFrom-Json).Self.DNSName
+          "dnsname=$dns"
+          if ($dns) { try { $r = Invoke-WebRequest -Uri "https://$dns/v1/models" -UseBasicParsing -TimeoutSec 30; "public https status=$($r.StatusCode)"; $r.Content.Substring(0,[Math]::Min(400,$r.Content.Length)) } catch { "public https failed: $($_.Exception.Message)" } }
