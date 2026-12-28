@@ -223,9 +223,55 @@ function readBody(req) {
   });
 }
 
+// Image passthrough for callers whose egress IPs image hosts reject. Returns the upstream
+// bytes and content-type untouched: no JSON wrapper, no base64.
+async function proxyImage(target, res) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 90000);
+  try {
+    const upstream = await fetch(target, {
+      signal: ctrl.signal,
+      headers: { accept: "image/*,*/*", "user-agent": "mcp-host/2" },
+      redirect: "follow",
+    });
+    if (!upstream.ok) {
+      const detail = await upstream.text().catch(() => "");
+      log(`img upstream ${upstream.status} for ${target.slice(0, 120)}`);
+      return json(res, upstream.status, { error: `upstream ${upstream.status}`, detail: detail.slice(0, 300) });
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    log(`img ok ${upstream.status} ${buf.length}B ${upstream.headers.get("content-type")}`);
+    res.writeHead(200, {
+      "content-type": upstream.headers.get("content-type") || "application/octet-stream",
+      "content-length": buf.length,
+      "cache-control": "public, max-age=3600",
+    });
+    res.end(buf);
+  } catch (e) {
+    const msg = e && e.name === "AbortError" ? "upstream timed out after 90s" : String((e && e.message) || e);
+    log(`img failed: ${msg}`);
+    json(res, 502, { error: msg });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   const parts = url.pathname.split("/").filter(Boolean);
+  // Image passthrough. Open on purpose: the caller that needs it has no token yet, and it
+  // only ever talks to one host with a size cap, so the worst case is a wasted request.
+  if (req.method === "GET" && parts[0] === "img") {
+    const p = (url.searchParams.get("p") || "").trim();
+    if (!p) return json(res, 400, { error: "p (prompt) is required" });
+    if (p.length > 500) return json(res, 400, { error: "p is longer than 500 characters" });
+    const clamp = (v, d, lo, hi) => Math.min(Math.max(Number(v) || d, lo), hi);
+    const w = clamp(url.searchParams.get("w"), 1024, 64, 1536);
+    const h = clamp(url.searchParams.get("h"), 1024, 64, 1536);
+    const target = `https://image.pollinations.ai/prompt/${encodeURIComponent(p)}?width=${w}&height=${h}&nologo=true`;
+    return proxyImage(target, res);
+  }
+
   // A platform health probe cannot send our bearer token, so the root path answers before
   // auth. It reveals nothing: ok, the process name, and how many servers are configured.
   if ((req.method === "GET" || req.method === "HEAD") && parts.length === 0) {
