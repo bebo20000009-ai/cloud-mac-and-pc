@@ -262,6 +262,12 @@ const server = http.createServer(async (req, res) => {
   // Image passthrough. Open on purpose: the caller that needs it has no token yet, and it
   // only ever talks to one host with a size cap, so the worst case is a wasted request.
   if (req.method === "GET" && parts[0] === "img") {
+    // When IMG_TOKEN is set, the caller must present it in X-Img-Token. Kept out of the
+    // Authorization header so a caller can hold one token for images and another for tools.
+    const imgToken = process.env.IMG_TOKEN || "";
+    if (imgToken && req.headers["x-img-token"] !== imgToken) {
+      return json(res, 401, { error: "bad or missing X-Img-Token" });
+    }
     const p = (url.searchParams.get("p") || "").trim();
     if (!p) return json(res, 400, { error: "p (prompt) is required" });
     if (p.length > 500) return json(res, 400, { error: "p is longer than 500 characters" });
