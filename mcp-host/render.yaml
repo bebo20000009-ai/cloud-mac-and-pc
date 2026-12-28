@@ -13,7 +13,9 @@ services:
     envVars:
       - key: MCP_TOKEN
         sync: false
+      # Free tier is 0.1 CPU and 512 MB: nothing starts at boot, so the health probe and
+      # the first request answer immediately. Servers start on demand through the API.
       - key: MCP_AUTOSTART
-        value: filesystem,everything
+        value: none
       - key: MCP_WORKSPACE
         value: /work
