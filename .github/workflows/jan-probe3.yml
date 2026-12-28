@@ -1,0 +1,66 @@
+name: jan-probe3
+on:
+  workflow_dispatch:
+    inputs:
+      api_key:
+        required: true
+        default: "jan-local-test"
+        type: string
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - name: Install Jan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Invoke-WebRequest -Uri 'https://github.com/janhq/jan/releases/download/v0.8.8/Jan_0.8.8_arm64-setup.exe' -OutFile 'C:\Jan-setup.exe' -UseBasicParsing -TimeoutSec 900
+          $p = Start-Process -FilePath 'C:\Jan-setup.exe' -ArgumentList '/S' -Wait -PassThru
+          "installer exit $($p.ExitCode)"
+
+      - name: Launch once so it writes its data folder
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Jan\Jan-Desktop.exe"
+          Start-Sleep -Seconds 45
+          "data tree:"; Get-ChildItem "$env:APPDATA\Jan\data" -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName.Replace($env:APPDATA,'%APPDATA%'))" }
+          Get-Process | Where-Object { $_.ProcessName -match 'jan' } | ForEach-Object { "proc $($_.ProcessName)" }
+          Get-Process -Name 'Jan-Desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 5
+
+      - name: Seed the local API server settings
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $f = "$env:APPDATA\Jan\data\settings.json"
+          if (Test-Path $f) { $store = Get-Content $f -Raw | ConvertFrom-Json } else { $store = [pscustomobject]@{} }
+          "before: " + (Get-Content $f -Raw -ErrorAction SilentlyContinue)
+          $inner = ConvertTo-Json -Compress -Depth 8 @{ state = @{ enableOnStartup=$true; runInBackground=$true; defaultModelLocalApiServer=$null; lastServerModels=@(); serverHost='127.0.0.1'; serverPort=1337; apiPrefix='/v1'; corsEnabled=$true; verboseLogs=$true; apiKey='${{ inputs.api_key }}'; trustedHosts=@(); proxyTimeout=600; enableServerToolExecution=$false }; version=5 }
+          if ($store.PSObject.Properties.Name -contains 'setting-local-api-server') { $store.'setting-local-api-server' = $inner } else { $store | Add-Member -NotePropertyName 'setting-local-api-server' -NotePropertyValue $inner }
+          $store | ConvertTo-Json -Depth 8 | Set-Content -Path $f -Encoding UTF8
+          "after: " + (Get-Content $f -Raw)
+
+      - name: Start the app and watch for the server
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Jan\Jan-Desktop.exe"
+          $ok=$false
+          for ($i=0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 5
+            $ports = (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 1337,6767 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ','
+            try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -Headers @{ Authorization = "Bearer ${{ inputs.api_key }}" } -TimeoutSec 5; "MODELS UP after $((($i+1)*5))s"; ($m | ConvertTo-Json -Depth 6 -Compress); $ok=$true; break } catch { if ($i % 4 -eq 0) { "t=$((($i+1)*5))s listen=[$ports] err=$($_.Exception.Message.Substring(0,[Math]::Min(80,$_.Exception.Message.Length)))" } }
+          }
+          if (-not $ok) { "server never answered" }
+          "--- app.log tail ---"; Get-Content "$env:APPDATA\Jan\data\logs\app.log" -Tail 40 -ErrorAction SilentlyContinue
+          "--- llamacpp tree ---"; Get-ChildItem "$env:APPDATA\Jan\data\llamacpp" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object { "  $($_.FullName.Replace($env:APPDATA,'%APPDATA%'))" }
+          "--- router.preset.ini ---"; Get-Content "$env:APPDATA\Jan\data\llamacpp\router.preset.ini" -ErrorAction SilentlyContinue
+          "--- any json under data ---"; Get-ChildItem "$env:APPDATA\Jan\data" -Recurse -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "  $($_.FullName.Replace($env:APPDATA,'%APPDATA%')) $([math]::Round($_.Length/1KB,1))KB" }
