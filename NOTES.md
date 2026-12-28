@@ -54,3 +54,23 @@ Facts learned the hard way. Keep them current; they save a wasted session.
 - Stale tasks showing `running` with 0 steps live in the service's own task store, not on the runner. Only the service can cancel them.
 - The device token is inside the profile snapshot, so anyone who can read the private `desk-work` repo can use that device.
 - Do not restart the machine to clear a wedge until a save has captured `token.txt`, or the pairing is lost and a fresh code is needed.
+
+## The MCP host (installed 2026-12-28)
+
+- `tools/mcp-host.js` puts one HTTP endpoint in front of any number of stdio MCP servers. Zero dependencies, Node 18+. Runs on Windows and Linux from the same file.
+- Everything comes from config or env: `MCP_CONFIG`, `MCP_PORT`, `MCP_HOST`, `MCP_TOKEN`, `MCP_WORKSPACE`. No Windows-only calls, no hardcoded paths, and `${VAR}` in the config expands from the environment so one config file serves every machine.
+- Routes: `GET /health`, `GET /servers`, `POST /servers/<n>/start|stop|restart`, `GET /servers/<n>/tools`, `GET /servers/<n>/logs?tail=N`, `POST /servers/<n>/call` with `{"name","arguments","timeout_ms"}`, and `POST /rpc/<n>` as the raw JSON-RPC escape hatch. Bearer token when `token` is set; open on loopback when it is empty.
+- Each server keeps a 200-line stderr ring, so a remote caller can diagnose a server that will not start without logging into the machine.
+- On Windows, `spawn` cannot launch `npx` or `node` shims directly, so commands without a `.exe` suffix go through `cmd.exe /d /s /c` with quoted arguments.
+- Never `start /b` it from the runner: that holds the runner's stdout pipe and wedges the daemon. Start it from a scheduled task (the workflow registers `McpHost`) or with `start "" /b cmd /c "node host.js servers.json > host.out 2>&1"`.
+- npm is refused by the runner even with `allowDestructive` (the service never sends `confirmed`), so servers are launched with `npx -y`, which needs no install step. Servers that genuinely need `npm install` have to be listed separately.
+
+### Moving it off this machine
+
+The shape is already the production shape: one process, a JSON list of servers, one port, one token. To serve customers instead of this machine:
+
+1. Run the same file on a Linux box with a supervisor that restarts it (systemd `Restart=always`).
+2. Put a TLS terminator in front (Caddy or Cloudflare) and keep the host itself bound to `127.0.0.1`; never expose the port directly.
+3. One token per customer, checked per request, and an allowlist of which servers that token may start or call. The current single `token` is the trial shape; per-token scoping is the only code change.
+4. One host process per tenant keeps a customer's servers in their own process group; a single shared host is cheaper but a runaway server then belongs to everyone.
+5. Workspace roots come from `MCP_WORKSPACE` per tenant, so the filesystem server can never reach another tenant's files.
