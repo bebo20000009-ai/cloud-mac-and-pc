@@ -17,5 +17,7 @@ services:
       # the first request answer immediately. Servers start on demand through the API.
       - key: MCP_AUTOSTART
         value: none
+      - key: IMG_TOKEN
+        sync: false
       - key: MCP_WORKSPACE
         value: /work
