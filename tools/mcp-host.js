@@ -34,8 +34,8 @@ const { spawn } = require("child_process");
 const CONFIG_PATH = process.env.MCP_CONFIG || process.argv[2] || path.join(__dirname, "servers.json");
 const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
 const TOKEN = process.env.MCP_TOKEN !== undefined ? process.env.MCP_TOKEN : (cfg.token || "");
-const PORT = Number(process.env.MCP_PORT || cfg.port || 8765);
-const HOST = process.env.MCP_HOST || cfg.host || "127.0.0.1";
+const PORT = Number(process.env.MCP_PORT || process.env.PORT || cfg.port || 8765);
+const HOST = process.env.MCP_HOST || (process.env.PORT ? "0.0.0.0" : (cfg.host || "127.0.0.1"));
 const LOG_PATH = process.env.MCP_LOG || path.join(path.dirname(CONFIG_PATH), "mcp-host.log");
 const LOG_RING = 200;
 
@@ -236,6 +236,20 @@ const server = http.createServer(async (req, res) => {
         servers: [...servers.values()].map((s) => ({ name: s.name, status: s.status() })),
         uptime_s: Math.round(process.uptime()),
       });
+    }
+    if (req.method === "GET" && parts.length === 0) {
+      // Root answers so a platform health check (Hugging Face, a load balancer) sees 200.
+      return json(res, 200, {
+        ok: true, name: "mcp-host", servers: servers.size,
+        routes: ["GET /health", "GET /catalog", "GET /servers", "POST /servers/<n>/start|stop|restart",
+                 "GET /servers/<n>/tools", "GET /servers/<n>/logs", "POST /servers/<n>/call", "POST /rpc/<n>"],
+      });
+    }
+    if (req.method === "GET" && parts[0] === "catalog") {
+      return json(res, 200, [...servers.values()].map((s) => ({
+        name: s.name, autostart: !!s.def.autostart, needs: s.def.needs || [],
+        note: s.def.note || "", status: s.status(), tools: s.tools ? s.tools.length : 0,
+      })));
     }
     if (req.method === "GET" && parts[0] === "servers" && parts.length === 1) {
       return json(res, 200, [...servers.values()].map((s) => ({
