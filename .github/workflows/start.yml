@@ -317,8 +317,8 @@ jobs:
           if (-not $target) { $c = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }; if ($c) { $target = ($c | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p } }
           if (-not $target) { $target = 'C:\Users\desk' }
           $dir = Join-Path $target 'mcp'
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $dir 'work') | Out-Null
+          $work = Join-Path $dir 'work'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
           $raw = 'https://raw.githubusercontent.com/bebo20000009-ai/cloud-mac-and-pc/refs/heads/main/tools'
           foreach ($f in @('mcp-host.js','mcp-servers.json')) {
             try {
@@ -330,20 +330,39 @@ jobs:
           if (-not $node) { foreach ($cand in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) { if (Test-Path $cand) { $node = $cand; break } } }
           Write-Host ("node: " + $node)
           if (-not $node) { Write-Host 'no node, the mcp host is not started'; exit 0 }
-          $task = "cmd /c `"`"$node`" `"$dir\host.js`" `"$dir\servers.json`" >> `"$dir\host.out`" 2>&1`""
-          schtasks /create /tn McpHost /tr $task /sc onlogon /ru desk /rp $env:RDP_PASSWORD /rl LIMITED /f 2>&1 | Write-Host
+          $launcher = Join-Path $dir 'run-host.cmd'
+          $lines = @(
+            '@echo off',
+            "set MCP_WORKSPACE=$work",
+            "set MCP_LOG=$dir\host.log",
+            "`"$node`" `"$dir\host.js`" `"$dir\servers.json`" >> `"$dir\host.out`" 2>&1"
+          )
+          Set-Content -Path $launcher -Value $lines -Encoding ASCII
+          schtasks /create /tn McpHost /tr "`"$launcher`"" /sc onlogon /ru desk /rp $env:RDP_PASSWORD /rl LIMITED /f 2>&1 | Write-Host
           schtasks /run /tn McpHost 2>&1 | Write-Host
-          Start-Sleep -Seconds 6
+          $up = $false
+          for ($i = 0; $i -lt 20; $i++) { try { Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 5 | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 3 } }
+          $out = [ordered]@{ node = $node; host_up = $up }
+          $base = 'http://127.0.0.1:8765'
+          try { $out.health = Invoke-RestMethod -Uri "$base/health" -TimeoutSec 10 } catch { $out.health = "no answer: $($_.Exception.Message)" }
+          foreach ($n in @('fs','everything')) {
+            try { $out["start_$n"] = Invoke-RestMethod -Method Post -Uri "$base/servers/$n/start" -TimeoutSec 300 } catch { $out["start_$n"] = "error: $($_.Exception.Message)" }
+          }
+          try { $out.servers = Invoke-RestMethod -Uri "$base/servers" -TimeoutSec 15 } catch { $out.servers = "no answer" }
+          $b1 = @{ name = 'list_directory'; arguments = @{ path = $work } } | ConvertTo-Json -Depth 6
+          try { $out.call_fs = Invoke-RestMethod -Method Post -Uri "$base/servers/fs/call" -Body $b1 -ContentType 'application/json' -TimeoutSec 180 } catch { $out.call_fs = "error: $($_.Exception.Message)" }
+          $b2 = @{ name = 'echo'; arguments = @{ message = 'hello from the mcp host' } } | ConvertTo-Json -Depth 6
+          try { $out.call_everything = Invoke-RestMethod -Method Post -Uri "$base/servers/everything/call" -Body $b2 -ContentType 'application/json' -TimeoutSec 180 } catch { $out.call_everything = "error: $($_.Exception.Message)" }
+          try { $out.fs_tools = (Invoke-RestMethod -Uri "$base/servers/fs/tools" -TimeoutSec 30 | ForEach-Object { $_.name }) -join ',' } catch { $out.fs_tools = "error: $($_.Exception.Message)" }
+          try { $out.everything_tools = (Invoke-RestMethod -Uri "$base/servers/everything/tools" -TimeoutSec 30 | ForEach-Object { $_.name }) -join ',' } catch { $out.everything_tools = "error: $($_.Exception.Message)" }
+          try { $out.fs_logs = (Invoke-RestMethod -Uri "$base/servers/fs/logs?tail=15" -TimeoutSec 15).lines } catch { $out.fs_logs = "error" }
+          try { $out.everything_logs = (Invoke-RestMethod -Uri "$base/servers/everything/logs?tail=15" -TimeoutSec 15).lines } catch { $out.everything_logs = "error" }
+          if (Test-Path (Join-Path $dir 'host.out')) { Write-Host '--- host.out ---'; Get-Content (Join-Path $dir 'host.out') -Tail 25 | ForEach-Object { Write-Host $_ }; $out.host_out = (Get-Content (Join-Path $dir 'host.out') -Tail 25) }
+          if (Test-Path (Join-Path $dir 'host.log')) { $out.host_log = (Get-Content (Join-Path $dir 'host.log') -Tail 25) }
+          Write-Host ("RESULT: " + ($out | ConvertTo-Json -Depth 8 -Compress))
           try {
-            $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 10
-            Write-Host ("mcp host health: " + ($h | ConvertTo-Json -Compress))
-            $srv = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/servers' -TimeoutSec 10
-            Write-Host ("mcp servers: " + ($srv | ConvertTo-Json -Compress))
-          } catch { Write-Host ("mcp host did not answer: " + $_.Exception.Message) }
-          if (Test-Path (Join-Path $dir 'host.out')) { Write-Host '--- host.out ---'; Get-Content (Join-Path $dir 'host.out') -Tail 20 | ForEach-Object { Write-Host $_ } }
-          try {
-            $txt = "node: $node" + [Environment]::NewLine + "health: " + $(try { (Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 10 | ConvertTo-Json -Compress) } catch { 'no answer: ' + $_.Exception.Message }) + [Environment]::NewLine + "servers: " + $(try { (Invoke-RestMethod -Uri 'http://127.0.0.1:8765/servers' -TimeoutSec 10 | ConvertTo-Json -Compress) } catch { 'no answer' }) + [Environment]::NewLine + "--- host.out ---" + [Environment]::NewLine + $(if (Test-Path (Join-Path $dir 'host.out')) { Get-Content (Join-Path $dir 'host.out') -Tail 40 | Out-String } else { 'none' })
-            if ($txt.Length -gt 20000) { $txt = $txt.Substring(0, 20000) }
+            $txt = $out | ConvertTo-Json -Depth 8
+            if ($txt.Length -gt 60000) { $txt = $txt.Substring(0, 60000) }
             $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
             $ex = $null
             try { $ex = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h).sha } catch { }
@@ -351,7 +370,7 @@ jobs:
             if ($ex) { $put.sha = $ex }
             Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h -Body ($put | ConvertTo-Json) | Out-Null
             Write-Host 'mcp log uploaded'
-          } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" }
+          } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" } }
 
       - name: Free up the machine's name
         continue-on-error: true
