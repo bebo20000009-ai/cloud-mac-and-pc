@@ -251,7 +251,7 @@ jobs:
           if (-not $target) { $target = 'C:\Users\desk' }
           Write-Host "profile=$target"
           $key = $env:JAN_API_KEY
-          if (-not $key) { $key = 'jan-local-only' }
+          if (-not $key) { Write-Host 'no JAN_API_KEY secret: leaving the local API server off'; exit 0 }
           $script = Join-Path $target 'jan-setup.ps1'
           try {
             Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/bebo20000009-ai/cloud-mac-and-pc/refs/heads/main/tools/jan-setup.ps1' -OutFile $script -UseBasicParsing
