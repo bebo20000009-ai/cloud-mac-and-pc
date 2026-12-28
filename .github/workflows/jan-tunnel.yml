@@ -1,0 +1,41 @@
+name: jan-tunnel
+# Nothing starts this on its own. It runs only when someone presses Run workflow,
+# which is the point: the local model stays private until the owner says go.
+on:
+  workflow_dispatch:
+    inputs:
+      hostname:
+        description: "public hostname for the tunnel (a zone in the account)"
+        required: true
+        default: "jan.andriahq.cv"
+        type: string
+permissions:
+  contents: read
+jobs:
+  tunnel:
+    runs-on: windows-11-arm
+    timeout-minutes: 360
+    steps:
+      - name: Cloudflared
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-arm64.exe' -OutFile 'C:\cloudflared.exe' -UseBasicParsing
+          & 'C:\cloudflared.exe' --version
+      - name: The local model must answer before anything is exposed
+        shell: pwsh
+        env:
+          JAN_API_KEY: ${{ secrets.JAN_API_KEY }}
+        run: |
+          $ErrorActionPreference='Continue'
+          $h = @{ Authorization = "Bearer $env:JAN_API_KEY" }
+          try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -Headers $h -TimeoutSec 10; Write-Host ('local model: ' + ($m | ConvertTo-Json -Depth 5 -Compress)) } catch { Write-Host "no local model on 1337: $($_.Exception.Message)"; throw }
+      - name: Run the tunnel
+        shell: pwsh
+        env:
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+        run: |
+          $ErrorActionPreference='Continue'
+          if (-not $env:CF_TUNNEL_TOKEN) { Write-Host 'no CF_TUNNEL_TOKEN secret'; exit 1 }
+          Write-Host 'tunnel running; cancel this run to stop exposing the model'
+          & 'C:\cloudflared.exe' tunnel --no-autoupdate run --token $env:CF_TUNNEL_TOKEN
