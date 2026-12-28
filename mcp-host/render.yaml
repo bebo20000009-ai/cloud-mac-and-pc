@@ -1,0 +1,19 @@
+# One-click deploy on Render's free tier: no card, 512 MB, sleeps after 15 idle minutes.
+# MCP_TOKEN is set in the dashboard (sync: false) so it never lives in the repo.
+services:
+  - type: web
+    name: mcp-host
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./mcp-host/Dockerfile
+    dockerContext: ./mcp-host
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: MCP_TOKEN
+        sync: false
+      - key: MCP_AUTOSTART
+        value: filesystem,everything
+      - key: MCP_WORKSPACE
+        value: /work
