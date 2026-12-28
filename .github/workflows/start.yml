@@ -273,7 +273,7 @@ jobs:
           }
           if (-not $up) { Write-Host 'jan api did not answer on 1337' }
           if ($up) {
-            $body = @{ model = 'qwen3-1.7b'; messages = @(@{ role = 'user'; content = 'In one short sentence, what is the capital of Egypt?' }); max_tokens = 120; temperature = 0.3; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 8
+            $body = @{ model = 'qwen3-4b-2507'; messages = @(@{ role = 'user'; content = 'In one short sentence, what is the capital of Egypt?' }); max_tokens = 120; temperature = 0.3; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 8
             $sw = [Diagnostics.Stopwatch]::StartNew()
             try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Headers $h -Body $body -ContentType 'application/json' -TimeoutSec 600; $sw.Stop(); Write-Host ("reply in " + [math]::Round($sw.Elapsed.TotalSeconds,1) + ' s: ' + $r.choices[0].message.content); Write-Host ('usage ' + ($r.usage | ConvertTo-Json -Compress)) } catch { Write-Host ("completion failed: " + $_.Exception.Message) }
           }
