@@ -300,6 +300,47 @@ jobs:
             Write-Host 'nemotron log uploaded'
           } catch { Write-Host "could not upload the log: $($_.Exception.Message)" }
 
+      - name: MCP host
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          if ($listed) { $target = ($listed | ForEach-Object { [pscustomobject]@{ p = $_; n = (Get-ChildItem $_ -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p }
+          if (-not $target) { $c = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }; if ($c) { $target = ($c | ForEach-Object { [pscustomobject]@{ p = $_.FullName; n = (Get-ChildItem $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } } | Sort-Object n -Descending | Select-Object -First 1).p } }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          $dir = Join-Path $target 'mcp'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $dir 'work') | Out-Null
+          $raw = 'https://raw.githubusercontent.com/bebo20000009-ai/cloud-mac-and-pc/refs/heads/main/tools'
+          foreach ($f in @('mcp-host.js','mcp-servers.json')) {
+            try {
+              Invoke-WebRequest -Uri "$raw/$f" -OutFile (Join-Path $dir ($f -replace '^mcp-','')) -UseBasicParsing
+              Write-Host ("wrote {0}" -f $f)
+            } catch { Write-Host ("could not fetch {0}: {1}" -f $f, $_.Exception.Message) }
+          }
+          $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+          if (-not $node) { foreach ($cand in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) { if (Test-Path $cand) { $node = $cand; break } } }
+          Write-Host ("node: " + $node)
+          if (-not $node) { Write-Host 'no node, the mcp host is not started'; exit 0 }
+          $task = "cmd /c `"`"$node`" `"$dir\host.js`" `"$dir\servers.json`" >> `"$dir\host.out`" 2>&1`""
+          schtasks /create /tn McpHost /tr $task /sc onlogon /ru desk /rp $env:RDP_PASSWORD /rl LIMITED /f 2>&1 | Write-Host
+          schtasks /run /tn McpHost 2>&1 | Write-Host
+          Start-Sleep -Seconds 6
+          try {
+            $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 10
+            Write-Host ("mcp host health: " + ($h | ConvertTo-Json -Compress))
+            $srv = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/servers' -TimeoutSec 10
+            Write-Host ("mcp servers: " + ($srv | ConvertTo-Json -Compress))
+          } catch { Write-Host ("mcp host did not answer: " + $_.Exception.Message) }
+          if (Test-Path (Join-Path $dir 'host.out')) { Write-Host '--- host.out ---'; Get-Content (Join-Path $dir 'host.out') -Tail 20 | ForEach-Object { Write-Host $_ } }
+
       - name: Free up the machine's name
         continue-on-error: true
         shell: pwsh
