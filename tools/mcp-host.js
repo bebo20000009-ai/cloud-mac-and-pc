@@ -226,6 +226,12 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   const parts = url.pathname.split("/").filter(Boolean);
+  // A platform health probe cannot send our bearer token, so the root path answers before
+  // auth. It reveals nothing: ok, the process name, and how many servers are configured.
+  if (req.method === "GET" && parts.length === 0) {
+    return json(res, 200, { ok: true, name: "mcp-host", servers: servers.size });
+  }
+
   const auth = req.headers["authorization"] || "";
   if (TOKEN && auth !== "Bearer " + TOKEN) return json(res, 401, { error: "bad token" });
 
@@ -235,14 +241,6 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         servers: [...servers.values()].map((s) => ({ name: s.name, status: s.status() })),
         uptime_s: Math.round(process.uptime()),
-      });
-    }
-    if (req.method === "GET" && parts.length === 0) {
-      // Root answers so a platform health check (Hugging Face, a load balancer) sees 200.
-      return json(res, 200, {
-        ok: true, name: "mcp-host", servers: servers.size,
-        routes: ["GET /health", "GET /catalog", "GET /servers", "POST /servers/<n>/start|stop|restart",
-                 "GET /servers/<n>/tools", "GET /servers/<n>/logs", "POST /servers/<n>/call", "POST /rpc/<n>"],
       });
     }
     if (req.method === "GET" && parts[0] === "catalog") {
@@ -292,10 +290,19 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// MCP_AUTOSTART overrides the per-server flag: "none", or a comma list of names.
+// That is how the same config runs 10 servers on a 16 GB box and 2 on a 512 MB free tier.
+const AUTOSTART = (process.env.MCP_AUTOSTART || "").trim();
+function shouldAutostart(def) {
+  if (!AUTOSTART) return !!def.autostart;
+  if (AUTOSTART.toLowerCase() === "none") return false;
+  return AUTOSTART.split(",").map((x) => x.trim()).filter(Boolean).includes(def.name);
+}
+
 server.listen(PORT, HOST, () => {
   log(`mcp-host v2 listening on ${HOST}:${PORT}, ${servers.size} server(s) configured, auth ${TOKEN ? "on" : "off"}`);
   for (const s of servers.values()) {
-    if (s.def.autostart) {
+    if (shouldAutostart(s.def)) {
       s.start().then((r) => log(`autostart ${s.name}: ${JSON.stringify(r)}`))
         .catch((e) => log(`autostart ${s.name} failed: ${e.message}`));
     }
