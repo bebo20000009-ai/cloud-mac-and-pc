@@ -1,0 +1,16 @@
+{
+  "token": "",
+  "port": 8765,
+  "servers": [
+    {
+      "name": "fs",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\desk\\mcp\\work"]
+    },
+    {
+      "name": "everything",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything"]
+    }
+  ]
+}
