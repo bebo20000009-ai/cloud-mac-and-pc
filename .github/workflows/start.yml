@@ -305,6 +305,7 @@ jobs:
         shell: pwsh
         env:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
           $ErrorActionPreference = 'Continue'
           $target = $null
@@ -340,6 +341,17 @@ jobs:
             Write-Host ("mcp servers: " + ($srv | ConvertTo-Json -Compress))
           } catch { Write-Host ("mcp host did not answer: " + $_.Exception.Message) }
           if (Test-Path (Join-Path $dir 'host.out')) { Write-Host '--- host.out ---'; Get-Content (Join-Path $dir 'host.out') -Tail 20 | ForEach-Object { Write-Host $_ } }
+          try {
+            $txt = "node: $node" + [Environment]::NewLine + "health: " + $(try { (Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 10 | ConvertTo-Json -Compress) } catch { 'no answer: ' + $_.Exception.Message }) + [Environment]::NewLine + "servers: " + $(try { (Invoke-RestMethod -Uri 'http://127.0.0.1:8765/servers' -TimeoutSec 10 | ConvertTo-Json -Compress) } catch { 'no answer' }) + [Environment]::NewLine + "--- host.out ---" + [Environment]::NewLine + $(if (Test-Path (Join-Path $dir 'host.out')) { Get-Content (Join-Path $dir 'host.out') -Tail 40 | Out-String } else { 'none' })
+            if ($txt.Length -gt 20000) { $txt = $txt.Substring(0, 20000) }
+            $h = @{ Authorization = "Bearer $($env:WORK_TOKEN)"; Accept = "application/vnd.github+json"; "User-Agent" = "desk-start" }
+            $ex = $null
+            try { $ex = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h).sha } catch { }
+            $put = @{ message = "mcp host log $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($txt)); branch = 'main' }
+            if ($ex) { $put.sha = $ex }
+            Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h -Body ($put | ConvertTo-Json) | Out-Null
+            Write-Host 'mcp log uploaded'
+          } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" }
 
       - name: Free up the machine's name
         continue-on-error: true
