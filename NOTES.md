@@ -45,3 +45,12 @@ Facts learned the hard way. Keep them current; they save a wasted session.
 - Windows will not adopt a pre-created `C:\Users\desk`. It creates `desk.<machinename>`, so resolve the profile through `ProfileList`, never assume the path.
 - A runner has no visible desktop, so screenshots and UI automation have to come from the person's own session.
 - Tailscale name collisions: the workflow frees the name before joining, and verification should compare the short hostname, not the FQDN.
+
+## The Nemotron runner (installed 2026-12-28)
+
+- Lives at `C:\Users\desk\nemotron-runner` (inside the profile, so the snapshot keeps it), with a junction at `C:\nemotron-runner` for the path the service expects. A logon task named `NemotronRunner` starts it for the desk user.
+- The pairing code comes from the Actions secret `NEMOTRON_CODE`; the workflow writes `config.json` from it at start. The code is single use, so once paired the token in `token.txt` is what reconnects.
+- **Its busy flag lives inside the connection.** A command whose child survives the 2-minute kill keeps the daemon answering "busy with another command" forever, and one WebSocket reconnect clears it, because the daemon re-runs `connect()` and starts with `busy = false`. A worker redeploy is enough; no machine restart needed.
+- Stale tasks showing `running` with 0 steps live in the service's own task store, not on the runner. Only the service can cancel them.
+- The device token is inside the profile snapshot, so anyone who can read the private `desk-work` repo can use that device.
+- Do not restart the machine to clear a wedge until a save has captured `token.txt`, or the pairing is lost and a fresh code is needed.
