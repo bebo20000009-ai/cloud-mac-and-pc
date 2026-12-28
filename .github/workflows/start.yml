@@ -360,6 +360,9 @@ jobs:
           if (Test-Path (Join-Path $dir 'host.out')) { Write-Host '--- host.out ---'; Get-Content (Join-Path $dir 'host.out') -Tail 25 | ForEach-Object { Write-Host $_ }; $out.host_out = (Get-Content (Join-Path $dir 'host.out') -Tail 25) }
           if (Test-Path (Join-Path $dir 'host.log')) { $out.host_log = (Get-Content (Join-Path $dir 'host.log') -Tail 25) }
           Write-Host ("RESULT: " + ($out | ConvertTo-Json -Depth 8 -Compress))
+          # Write the result next to the host first: the snapshot keeps the profile, so this
+          # survives even when the repo upload below fails.
+          try { ($out | ConvertTo-Json -Depth 8) | Set-Content -Path (Join-Path $dir 'mcp-log.txt') -Encoding UTF8 } catch { Write-Host "could not write the local log: $($_.Exception.Message)" }
           try {
             $txt = $out | ConvertTo-Json -Depth 8
             if ($txt.Length -gt 60000) { $txt = $txt.Substring(0, 60000) }
@@ -371,6 +374,18 @@ jobs:
             Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h -Body ($put | ConvertTo-Json) | Out-Null
             Write-Host 'mcp log uploaded'
           } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" } }
+
+      - name: Keep the MCP host result
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-host-result
+          if-no-files-found: ignore
+          path: |
+            C:\Users\desk*\mcp\mcp-log.txt
+            C:\Users\desk*\mcp\host.out
+            C:\Users\desk*\mcp\mcp-host.log
 
       - name: Free up the machine's name
         continue-on-error: true
