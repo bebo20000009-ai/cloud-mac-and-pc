@@ -228,7 +228,7 @@ const server = http.createServer(async (req, res) => {
   const parts = url.pathname.split("/").filter(Boolean);
   // A platform health probe cannot send our bearer token, so the root path answers before
   // auth. It reveals nothing: ok, the process name, and how many servers are configured.
-  if (req.method === "GET" && parts.length === 0) {
+  if ((req.method === "GET" || req.method === "HEAD") && parts.length === 0) {
     return json(res, 200, { ok: true, name: "mcp-host", servers: servers.size });
   }
 
