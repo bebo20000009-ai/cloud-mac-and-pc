@@ -319,6 +319,7 @@ jobs:
           $dir = Join-Path $target 'mcp'
           $work = Join-Path $dir 'work'
           New-Item -ItemType Directory -Force -Path $work | Out-Null
+          if (-not (Test-Path (Join-Path $work 'hello.txt'))) { Set-Content -Path (Join-Path $work 'hello.txt') -Value 'hello from the mcp host work folder' -Encoding ASCII }
           $raw = 'https://raw.githubusercontent.com/bebo20000009-ai/cloud-mac-and-pc/refs/heads/main/tools'
           foreach ($f in @('mcp-host.js','mcp-servers.json')) {
             try {
