@@ -1,0 +1,95 @@
+name: jan-probe
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "HuggingFace GGUF repo id"
+        required: true
+        default: "Qwen/Qwen3-1.7B-GGUF"
+        type: string
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - name: What this machine is
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $c = Get-CimInstance Win32_ComputerSystem
+          "cores=$($c.NumberOfLogicalProcessors) ramGB=$([math]::Round($c.TotalPhysicalMemory/1GB,1)) cpu=$((Get-CimInstance Win32_Processor).Name) arch=$env:PROCESSOR_ARCHITECTURE"
+          (Get-PSDrive C).Free | ForEach-Object { "C freeGB=$([math]::Round($_/1GB,1))" }
+          "user=$env:USERNAME profile=$env:USERPROFILE"
+          "os=$((Get-CimInstance Win32_OperatingSystem).Caption) build=$([Environment]::OSVersion.Version)"
+
+      - name: Download Jan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $u='https://github.com/janhq/jan/releases/download/v0.8.8/Jan_0.8.8_arm64-setup.exe'
+          $o='C:\Jan-setup.exe'
+          $sw=[Diagnostics.Stopwatch]::StartNew()
+          try { Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -TimeoutSec 900 } catch { "download failed: $($_.Exception.Message)" }
+          $sw.Stop()
+          if (Test-Path $o) { "downloaded $([math]::Round((Get-Item $o).Length/1MB,1)) MB in $([math]::Round($sw.Elapsed.TotalSeconds,1)) s" } else { "no file" }
+
+      - name: Install silently
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $sw=[Diagnostics.Stopwatch]::StartNew()
+          try { $p = Start-Process -FilePath 'C:\Jan-setup.exe' -ArgumentList '/S' -Wait -PassThru; "installer exit $($p.ExitCode)" } catch { "installer threw: $($_.Exception.Message)" }
+          $sw.Stop(); "install took $([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
+          foreach ($d in @("$env:LOCALAPPDATA\Jan", "$env:LOCALAPPDATA\Programs\Jan", 'C:\Program Files\Jan', "$env:APPDATA\Jan")) { if (Test-Path $d) { "DIR $d"; Get-ChildItem $d | Select-Object -First 20 | ForEach-Object { "   $($_.Name)" } } else { "no $d" } }
+          "--- jan.exe anywhere ---"
+          Get-ChildItem 'C:\Users','C:\Program Files' -Recurse -Filter 'jan*.exe' -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "$($_.FullName)  $([math]::Round($_.Length/1MB,1))MB" }
+
+      - name: Serve a model
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $cli = Get-ChildItem 'C:\Users','C:\Program Files' -Recurse -Filter 'jan.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $cli) { "no jan.exe found; stopping"; exit 0 }
+          "cli=$($cli.FullName)"
+          & $cli.FullName --version 2>&1 | ForEach-Object { "version: $_" }
+          & $cli.FullName models list 2>&1 | Select-Object -First 20 | ForEach-Object { "models: $_" }
+          $out='C:\jan-serve.out'; $err='C:\jan-serve.err'
+          $jargs = @('serve', '${{ inputs.model }}', '--port', '1337', '--detach', '--timeout', '600')
+          "running: $($cli.FullName) $($jargs -join ' ')"
+          Start-Process -FilePath $cli.FullName -ArgumentList $jargs -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow
+          $ok=$false
+          for ($i=0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 5
+            try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -TimeoutSec 5; "models up after $((($i+1)*5)) s"; $m | ConvertTo-Json -Depth 5 | Out-String | ForEach-Object { $_.Substring(0,[Math]::Min(1500,$_.Length)) }; $ok=$true; break } catch { }
+          }
+          if (-not $ok) { "server never answered on 1337" }
+          "--- serve.out ---"; if (Test-Path $out) { Get-Content $out -Tail 30 }
+          "--- serve.err ---"; if (Test-Path $err) { Get-Content $err -Tail 30 }
+
+      - name: One real completion, timed
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -TimeoutSec 10; $id = $m.data[0].id; "model id: $id" } catch { "no model list: $($_.Exception.Message)"; exit 0 }
+          $body = @{ model = $id; messages = @(@{ role='user'; content='Write one sentence: what is the capital of Egypt?' }); max_tokens = 80; temperature = 0.2 } | ConvertTo-Json -Depth 6
+          $sw=[Diagnostics.Stopwatch]::StartNew()
+          try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 600 } catch { "completion failed: $($_.Exception.Message)"; exit 0 }
+          $sw.Stop()
+          "elapsed=$([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
+          "reply=" + $r.choices[0].message.content
+          "usage=" + ($r.usage | ConvertTo-Json -Compress)
+
+      - name: Where the files landed
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          foreach ($d in @("$env:USERPROFILE\jan", "$env:APPDATA\Jan", "$env:LOCALAPPDATA\Jan")) { if (Test-Path $d) { $s=(Get-ChildItem $d -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; "DATA $d = $([math]::Round($s/1MB,1)) MB"; Get-ChildItem $d -Recurse -Filter '*.gguf' -ErrorAction SilentlyContinue | ForEach-Object { "  gguf $($_.FullName) $([math]::Round($_.Length/1MB,1))MB" } } else { "no $d" } }
+          Get-Process | Where-Object { $_.ProcessName -match 'jan|llama' } | ForEach-Object { "proc $($_.ProcessName) $([math]::Round($_.WorkingSet64/1MB,0))MB" }
