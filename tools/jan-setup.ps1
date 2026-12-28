@@ -1,8 +1,8 @@
 param(
   [string]$ApiKey = 'jan-local-only',
-  [string]$ModelUrl = 'https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
-  [string]$ModelId = 'qwen3-1.7b',
-  [string]$ModelName = 'Qwen3 1.7B'
+  [string]$ModelUrl = 'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+  [string]$ModelId = 'qwen3-4b-2507',
+  [string]$ModelName = 'Qwen3 4B Instruct 2507'
 )
 $ErrorActionPreference = 'Continue'
 $log = Join-Path $env:USERPROFILE 'jan-setup.log'
