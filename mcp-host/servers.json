@@ -1,0 +1,428 @@
+{
+ "token": "",
+ "host": "0.0.0.0",
+ "port": 10000,
+ "servers": [
+  {
+   "name": "filesystem",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-filesystem",
+    "${MCP_WORKSPACE}"
+   ],
+   "cwd": "${MCP_WORKSPACE}",
+   "autostart": true,
+   "note": "read/write inside the shared workspace only"
+  },
+  {
+   "name": "everything",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-everything"
+   ],
+   "autostart": true,
+   "note": "reference server, 13 tools, no setup"
+  },
+  {
+   "name": "memory",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-memory"
+   ],
+   "autostart": true,
+   "note": "knowledge graph in memory, no setup"
+  },
+  {
+   "name": "sequential-thinking",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-sequential-thinking"
+   ],
+   "autostart": true,
+   "note": "structured reasoning, no setup"
+  },
+  {
+   "name": "git",
+   "command": "uvx",
+   "args": [
+    "mcp-server-git",
+    "--repository",
+    "${MCP_WORKSPACE}"
+   ],
+   "autostart": true,
+   "note": "git on the shared workspace"
+  },
+  {
+   "name": "fetch",
+   "command": "uvx",
+   "args": [
+    "mcp-server-fetch"
+   ],
+   "autostart": true,
+   "note": "fetch a URL as markdown"
+  },
+  {
+   "name": "time",
+   "command": "uvx",
+   "args": [
+    "mcp-server-time",
+    "--local-timezone",
+    "Africa/Cairo"
+   ],
+   "autostart": true,
+   "note": "clock and timezone conversion"
+  },
+  {
+   "name": "sqlite",
+   "command": "uvx",
+   "args": [
+    "mcp-server-sqlite",
+    "--db-path",
+    "${MCP_WORKSPACE}/db.sqlite"
+   ],
+   "autostart": true,
+   "note": "sqlite file in the workspace"
+  },
+  {
+   "name": "desktop-commander",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@wonderwhy-er/desktop-commander"
+   ],
+   "autostart": true,
+   "note": "shell and file tools inside this container"
+  },
+  {
+   "name": "playwright",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@playwright/mcp",
+    "--headless",
+    "--no-sandbox"
+   ],
+   "autostart": false,
+   "note": "headless browser in the container",
+   "needs": [
+    "a browser: build the image with WITH_BROWSER=1"
+   ]
+  },
+  {
+   "name": "github",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-github"
+   ],
+   "env": {
+    "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+   },
+   "autostart": false,
+   "needs": [
+    "GITHUB_PERSONAL_ACCESS_TOKEN"
+   ]
+  },
+  {
+   "name": "slack",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-slack"
+   ],
+   "env": {
+    "SLACK_BOT_TOKEN": "${SLACK_BOT_TOKEN}",
+    "SLACK_TEAM_ID": "${SLACK_TEAM_ID}"
+   },
+   "autostart": false,
+   "needs": [
+    "SLACK_BOT_TOKEN",
+    "SLACK_TEAM_ID"
+   ]
+  },
+  {
+   "name": "notion",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@notionhq/notion-mcp-server"
+   ],
+   "env": {
+    "OPENAPI_MCP_HEADERS": "${NOTION_OPENAPI_HEADERS}"
+   },
+   "autostart": false,
+   "needs": [
+    "NOTION_OPENAPI_HEADERS"
+   ]
+  },
+  {
+   "name": "sentry",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@sentry/mcp-server"
+   ],
+   "env": {
+    "SENTRY_ACCESS_TOKEN": "${SENTRY_ACCESS_TOKEN}"
+   },
+   "autostart": false,
+   "needs": [
+    "SENTRY_ACCESS_TOKEN"
+   ]
+  },
+  {
+   "name": "stripe",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@stripe/mcp",
+    "--tools=all"
+   ],
+   "env": {
+    "STRIPE_SECRET_KEY": "${STRIPE_SECRET_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "STRIPE_SECRET_KEY"
+   ]
+  },
+  {
+   "name": "supabase",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@supabase/mcp-server-supabase",
+    "--read-only"
+   ],
+   "env": {
+    "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"
+   },
+   "autostart": false,
+   "needs": [
+    "SUPABASE_ACCESS_TOKEN"
+   ]
+  },
+  {
+   "name": "cloudflare",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@cloudflare/mcp-server-cloudflare",
+    "run",
+    "${CF_WORKER_NAME}"
+   ],
+   "env": {
+    "CLOUDFLARE_API_TOKEN": "${CLOUDFLARE_API_TOKEN}",
+    "CLOUDFLARE_ACCOUNT_ID": "${CLOUDFLARE_ACCOUNT_ID}"
+   },
+   "autostart": false,
+   "needs": [
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CF_WORKER_NAME"
+   ]
+  },
+  {
+   "name": "elasticsearch",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@elastic/mcp-server-elasticsearch"
+   ],
+   "env": {
+    "ES_URL": "${ES_URL}",
+    "ES_API_KEY": "${ES_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "ES_URL",
+    "ES_API_KEY"
+   ]
+  },
+  {
+   "name": "browserbase",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@browserbasehq/mcp"
+   ],
+   "env": {
+    "BROWSERBASE_API_KEY": "${BROWSERBASE_API_KEY}",
+    "BROWSERBASE_PROJECT_ID": "${BROWSERBASE_PROJECT_ID}"
+   },
+   "autostart": false,
+   "needs": [
+    "BROWSERBASE_API_KEY",
+    "BROWSERBASE_PROJECT_ID"
+   ]
+  },
+  {
+   "name": "exa",
+   "command": "npx",
+   "args": [
+    "-y",
+    "exa-mcp-server"
+   ],
+   "env": {
+    "EXA_API_KEY": "${EXA_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "EXA_API_KEY"
+   ]
+  },
+  {
+   "name": "tavily",
+   "command": "npx",
+   "args": [
+    "-y",
+    "tavily-mcp"
+   ],
+   "env": {
+    "TAVILY_API_KEY": "${TAVILY_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "TAVILY_API_KEY"
+   ]
+  },
+  {
+   "name": "firecrawl",
+   "command": "npx",
+   "args": [
+    "-y",
+    "firecrawl-mcp"
+   ],
+   "env": {
+    "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "FIRECRAWL_API_KEY"
+   ]
+  },
+  {
+   "name": "brave-search",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-brave-search"
+   ],
+   "env": {
+    "BRAVE_API_KEY": "${BRAVE_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "BRAVE_API_KEY"
+   ]
+  },
+  {
+   "name": "google-maps",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-google-maps"
+   ],
+   "env": {
+    "GOOGLE_MAPS_API_KEY": "${GOOGLE_MAPS_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "GOOGLE_MAPS_API_KEY"
+   ]
+  },
+  {
+   "name": "postgres",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-postgres",
+    "${POSTGRES_URL}"
+   ],
+   "autostart": false,
+   "needs": [
+    "POSTGRES_URL"
+   ]
+  },
+  {
+   "name": "redis",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-redis",
+    "${REDIS_URL}"
+   ],
+   "autostart": false,
+   "needs": [
+    "REDIS_URL"
+   ]
+  },
+  {
+   "name": "gitlab",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@modelcontextprotocol/server-gitlab"
+   ],
+   "env": {
+    "GITLAB_PERSONAL_ACCESS_TOKEN": "${GITLAB_PERSONAL_ACCESS_TOKEN}",
+    "GITLAB_API_URL": "${GITLAB_API_URL}"
+   },
+   "autostart": false,
+   "needs": [
+    "GITLAB_PERSONAL_ACCESS_TOKEN",
+    "GITLAB_API_URL"
+   ]
+  },
+  {
+   "name": "figma",
+   "command": "npx",
+   "args": [
+    "-y",
+    "figma-developer-mcp",
+    "--stdio"
+   ],
+   "env": {
+    "FIGMA_API_KEY": "${FIGMA_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "FIGMA_API_KEY"
+   ]
+  },
+  {
+   "name": "magic",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@21st-dev/magic"
+   ],
+   "env": {
+    "API_KEY": "${MAGIC_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "MAGIC_API_KEY"
+   ]
+  },
+  {
+   "name": "context7",
+   "command": "npx",
+   "args": [
+    "-y",
+    "@upstash/context7-mcp"
+   ],
+   "env": {
+    "CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}"
+   },
+   "autostart": false,
+   "needs": [
+    "CONTEXT7_API_KEY"
+   ]
+  }
+ ]
+}
