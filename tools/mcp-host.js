@@ -75,7 +75,14 @@ class StdioServer {
     const args = this.def.args || [];
     const env = Object.assign({}, process.env, this.def.env || {});
     log(`start ${this.name}: ${cmd} ${args.join(" ")}`);
-    this.child = spawn(cmd, args, {
+    // Windows resolves npx/node through .cmd shims, which spawn() cannot launch without a shell.
+    let file = cmd, argv = args;
+    if (process.platform === "win32" && !/\.(exe|com)$/i.test(cmd)) {
+      const q = (a) => (/[\s"&|<>^]/.test(a) ? '"' + a.replace(/"/g, '""') + '"' : a);
+      file = process.env.ComSpec || "cmd.exe";
+      argv = ["/d", "/s", "/c", [cmd].concat(args).map(q).join(" ")];
+    }
+    this.child = spawn(file, argv, {
       env,
       cwd: this.def.cwd || path.dirname(CONFIG_PATH),
       windowsHide: true,
@@ -183,8 +190,22 @@ class StdioServer {
   }
 }
 
+// ${VAR} expansion so one config serves a laptop, a Windows box and a Linux server.
+function expand(v) {
+  if (typeof v !== "string") return v;
+  return v.replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => (process.env[k] !== undefined ? process.env[k] : ""));
+}
+function expandDef(d) {
+  return Object.assign({}, d, {
+    command: expand(d.command),
+    args: (d.args || []).map(expand),
+    cwd: d.cwd ? expand(d.cwd) : undefined,
+    env: Object.fromEntries(Object.entries(d.env || {}).map(([k, v]) => [k, expand(v)])),
+  });
+}
+
 const servers = new Map();
-for (const def of cfg.servers || []) servers.set(def.name, new StdioServer(def));
+for (const def of cfg.servers || []) servers.set(def.name, new StdioServer(expandDef(def)));
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj);
