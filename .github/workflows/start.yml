@@ -373,7 +373,7 @@ jobs:
             if ($ex) { $put.sha = $ex }
             Invoke-RestMethod -Method Put -Uri "https://api.github.com/repos/$env:SNAP_REPO/contents/mcp-log.txt" -Headers $h -Body ($put | ConvertTo-Json) | Out-Null
             Write-Host 'mcp log uploaded'
-          } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" } }
+          } catch { Write-Host "could not upload the mcp log: $($_.Exception.Message)" }
 
       - name: Keep the MCP host result
         if: always()
