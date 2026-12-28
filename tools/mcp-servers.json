@@ -1,16 +1,20 @@
 {
   "token": "",
+  "host": "127.0.0.1",
   "port": 8765,
   "servers": [
     {
       "name": "fs",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\desk\\mcp\\work"]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "${MCP_WORKSPACE}"],
+      "cwd": "${MCP_WORKSPACE}",
+      "autostart": false
     },
     {
       "name": "everything",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-everything"]
+      "args": ["-y", "@modelcontextprotocol/server-everything"],
+      "autostart": false
     }
   ]
 }
