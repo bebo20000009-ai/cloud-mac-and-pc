@@ -1,0 +1,91 @@
+name: jan-probe4
+on:
+  workflow_dispatch:
+    inputs:
+      api_key:
+        required: true
+        default: "jan-local-test"
+        type: string
+      gguf_url:
+        required: true
+        default: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
+        type: string
+      model_id:
+        required: true
+        default: "qwen3-1.7b"
+        type: string
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - name: Install Jan and bootstrap its data folder
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Invoke-WebRequest -Uri 'https://github.com/janhq/jan/releases/download/v0.8.8/Jan_0.8.8_arm64-setup.exe' -OutFile 'C:\Jan-setup.exe' -UseBasicParsing -TimeoutSec 900
+          $p = Start-Process -FilePath 'C:\Jan-setup.exe' -ArgumentList '/S' -Wait -PassThru
+          "installer exit $($p.ExitCode)"
+          Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Jan\Jan-Desktop.exe"
+          Start-Sleep -Seconds 40
+          Get-Process -Name 'Jan-Desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 5
+          "--- bootstrap model.yml (template) ---"
+          Get-Content "$env:APPDATA\Jan\data\llamacpp\models\sentence-transformer-mini\model.yml" -ErrorAction SilentlyContinue
+
+      - name: Put a chat model in Jan's models folder
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $dir = "$env:APPDATA\Jan\data\llamacpp\models\${{ inputs.model_id }}"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $sw=[Diagnostics.Stopwatch]::StartNew()
+          Invoke-WebRequest -Uri '${{ inputs.gguf_url }}' -OutFile "$dir\model.gguf" -UseBasicParsing -TimeoutSec 1800
+          $sw.Stop()
+          $sz = (Get-Item "$dir\model.gguf").Length
+          "downloaded $([math]::Round($sz/1MB,1)) MB in $([math]::Round($sw.Elapsed.TotalSeconds,1)) s"
+          $yml = @(
+            "model_path: llamacpp/models/${{ inputs.model_id }}/model.gguf",
+            "name: Qwen3 1.7B",
+            "size_bytes: $sz"
+          ) -join "`n"
+          Set-Content -Path "$dir\model.yml" -Value $yml -Encoding UTF8
+          "--- written model.yml ---"; Get-Content "$dir\model.yml"
+
+      - name: Seed the local API server settings
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $f = "$env:APPDATA\Jan\data\settings.json"
+          if (Test-Path $f) { $store = Get-Content $f -Raw | ConvertFrom-Json } else { $store = [pscustomobject]@{} }
+          $inner = ConvertTo-Json -Compress -Depth 8 @{ state = @{ enableOnStartup=$true; runInBackground=$true; defaultModelLocalApiServer=@{ model='${{ inputs.model_id }}'; provider='llamacpp' }; lastServerModels=@(@{ model='${{ inputs.model_id }}'; provider='llamacpp' }); serverHost='127.0.0.1'; serverPort=1337; apiPrefix='/v1'; corsEnabled=$true; verboseLogs=$true; apiKey='${{ inputs.api_key }}'; trustedHosts=@(); proxyTimeout=600; enableServerToolExecution=$false }; version=5 }
+          if ($store.PSObject.Properties.Name -contains 'setting-local-api-server') { $store.'setting-local-api-server' = $inner } else { $store | Add-Member -NotePropertyName 'setting-local-api-server' -NotePropertyValue $inner }
+          $store | ConvertTo-Json -Depth 8 | Set-Content -Path $f -Encoding UTF8
+          "seeded"
+
+      - name: Serve and answer one real request
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Jan\Jan-Desktop.exe"
+          $h = @{ Authorization = "Bearer ${{ inputs.api_key }}" }
+          $ok=$false
+          for ($i=0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 5
+            try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -Headers $h -TimeoutSec 5; "MODELS UP after $((($i+1)*5))s"; ($m | ConvertTo-Json -Depth 6 -Compress); $ok=$true; break } catch { if ($i % 3 -eq 0) { "t=$((($i+1)*5))s waiting: $($_.Exception.Message.Substring(0,[Math]::Min(70,$_.Exception.Message.Length)))" } }
+          }
+          if (-not $ok) { "server never answered"; Get-Content "$env:APPDATA\Jan\data\logs\app.log" -Tail 25; exit 0 }
+          $mid = '${{ inputs.model_id }}'
+          $body = @{ model=$mid; messages=@(@{role='user';content='Say one short sentence about Cairo.'}); max_tokens=60; temperature=0.2 } | ConvertTo-Json -Depth 6
+          $sw=[Diagnostics.Stopwatch]::StartNew()
+          try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Headers $h -Body $body -ContentType 'application/json' -TimeoutSec 900; $sw.Stop(); "elapsed=$([math]::Round($sw.Elapsed.TotalSeconds,1))s"; "reply=" + $r.choices[0].message.content; "usage=" + ($r.usage | ConvertTo-Json -Compress) } catch { "completion failed: $($_.Exception.Message)"; Get-Content "$env:APPDATA\Jan\data\logs\app.log" -Tail 30 }
+          "--- second timed request, same prompt ---"
+          $sw2=[Diagnostics.Stopwatch]::StartNew()
+          try { $r2 = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Headers $h -Body $body -ContentType 'application/json' -TimeoutSec 900; $sw2.Stop(); "elapsed2=$([math]::Round($sw2.Elapsed.TotalSeconds,1))s"; "reply2=" + $r2.choices[0].message.content } catch { "second failed: $($_.Exception.Message)" }
+          "--- processes ---"; Get-Process | Where-Object { $_.ProcessName -match 'jan|llama' } | ForEach-Object { "$($_.ProcessName) working=$([math]::Round($_.WorkingSet64/1MB,0))MB" }
