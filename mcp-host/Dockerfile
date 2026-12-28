@@ -55,7 +55,7 @@ RUN for p in \
       @browserbasehq/mcp \
       exa-mcp-server tavily-mcp firecrawl-mcp \
       @upstash/context7-mcp figma-developer-mcp @21st-dev/magic \
-      @wonderwhy-er/desktop-commander ; do \
+      @wonderwhy-er/desktop-commander mcp-server-sqlite-npx ; do \
       npm cache add "$p" >/dev/null 2>&1 || echo "warm miss: $p"; \
     done
 
@@ -64,7 +64,7 @@ RUN for p in mcp-server-git mcp-server-fetch mcp-server-time mcp-server-sqlite ;
     done
 
 RUN if [ "$WITH_BROWSER" = "1" ]; then \
-      npm cache add @playwright/mcp >/dev/null 2>&1; \
+      npm cache add @playwright/mcp @modelcontextprotocol/server-puppeteer >/dev/null 2>&1; \
       npx -y playwright@latest install --with-deps chromium >/dev/null 2>&1 || echo "chromium install skipped"; \
     fi
 
