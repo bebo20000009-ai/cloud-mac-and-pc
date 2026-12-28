@@ -1,36 +1,48 @@
 // mcp-host.js — one HTTP endpoint in front of any number of stdio MCP servers.
 //
-//   node mcp-host.js [path\to\servers.json]
+// Portable by design: no Windows-only calls, no hardcoded paths, everything from config or env.
+// The same file runs on this machine for testing and on a standalone server in production.
 //
-// Config shape (servers.json):
-//   { "token": "...", "port": 8765,
-//     "servers": [ { "name": "fs", "command": "npx", "args": ["-y","@modelcontextprotocol/server-filesystem","C:\\work"], "env": {} } ] }
+//   node mcp-host.js [config.json]
+//   MCP_CONFIG=... MCP_PORT=... MCP_HOST=... MCP_TOKEN=... node mcp-host.js
 //
-// HTTP (all routes need the Bearer token):
-//   GET  /servers                      -> [{name,status,tools,pid}]
+// Config:
+//   { "token": "...", "port": 8765, "host": "127.0.0.1",
+//     "servers": [
+//       { "name": "fs", "command": "npx", "args": ["-y","@modelcontextprotocol/server-filesystem","/work"],
+//         "env": {}, "cwd": "/work", "autostart": true }
+//     ] }
+//
+// HTTP (Bearer token when one is configured):
+//   GET  /health                      -> {ok,servers,uptime_s}
+//   GET  /servers                     -> [{name,status,tools,pid,started_at}]
 //   POST /servers/<name>/start
 //   POST /servers/<name>/stop
+//   POST /servers/<name>/restart
 //   GET  /servers/<name>/tools
-//   POST /servers/<name>/call          body {"name":"tool","arguments":{...}} -> raw JSON-RPC result
-//   POST /rpc/<name>                   body = raw JSON-RPC object (escape hatch)
+//   GET  /servers/<name>/logs?tail=100
+//   POST /servers/<name>/call         body {"name":"tool","arguments":{...},"timeout_ms":60000}
+//   POST /rpc/<name>                  body = raw JSON-RPC {"method","params"} (escape hatch)
 //
-// No dependencies: Node 18+ only.
+// No dependencies: Node 18+.
 
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 
-const CONFIG_PATH = process.argv[2] || path.join(__dirname, "servers.json");
+const CONFIG_PATH = process.env.MCP_CONFIG || process.argv[2] || path.join(__dirname, "servers.json");
 const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-const TOKEN = cfg.token || "";
-const PORT = cfg.port || 8765;
-const LOG = path.join(__dirname, "mcp-host.log");
+const TOKEN = process.env.MCP_TOKEN !== undefined ? process.env.MCP_TOKEN : (cfg.token || "");
+const PORT = Number(process.env.MCP_PORT || cfg.port || 8765);
+const HOST = process.env.MCP_HOST || cfg.host || "127.0.0.1";
+const LOG_PATH = process.env.MCP_LOG || path.join(path.dirname(CONFIG_PATH), "mcp-host.log");
+const LOG_RING = 200;
 
 function log(...a) {
   const line = `[${new Date().toISOString()}] ${a.join(" ")}`;
   console.log(line);
-  try { fs.appendFileSync(LOG, line + "\n"); } catch (_) {}
+  try { fs.appendFileSync(LOG_PATH, line + "\n"); } catch (_) {}
 }
 
 class StdioServer {
@@ -43,11 +55,18 @@ class StdioServer {
     this.pending = new Map();
     this.tools = null;
     this.startedAt = null;
+    this.ring = [];
+    this.lastExit = null;
   }
 
   status() {
     if (!this.child || this.child.exitCode !== null) return "stopped";
     return "running";
+  }
+
+  note(line) {
+    this.ring.push(line);
+    if (this.ring.length > LOG_RING) this.ring.shift();
   }
 
   async start() {
@@ -56,31 +75,47 @@ class StdioServer {
     const args = this.def.args || [];
     const env = Object.assign({}, process.env, this.def.env || {});
     log(`start ${this.name}: ${cmd} ${args.join(" ")}`);
-    this.child = spawn(cmd, args, { env, cwd: this.def.cwd || __dirname, windowsHide: true, shell: false });
+    this.child = spawn(cmd, args, {
+      env,
+      cwd: this.def.cwd || path.dirname(CONFIG_PATH),
+      windowsHide: true,
+      shell: false,
+    });
     this.child.stdout.on("data", (b) => this.onData(b));
-    this.child.stderr.on("data", (b) => log(`${this.name} stderr: ${b.toString().slice(0, 400)}`));
+    this.child.stderr.on("data", (b) => {
+      const s = b.toString();
+      this.note("stderr: " + s.slice(0, 800));
+      log(`${this.name} stderr: ${s.slice(0, 400)}`);
+    });
     this.child.on("exit", (code, sig) => {
+      this.lastExit = { code, sig, at: Date.now() };
       log(`${this.name} exited code=${code} sig=${sig}`);
+      this.note(`exited code=${code} sig=${sig}`);
       for (const [, p] of this.pending) p.reject(new Error("server exited"));
       this.pending.clear();
       this.child = null;
       this.tools = null;
     });
-    this.child.on("error", (e) => log(`${this.name} spawn error: ${e.message}`));
+    this.child.on("error", (e) => {
+      this.note("spawn error: " + e.message);
+      log(`${this.name} spawn error: ${e.message}`);
+    });
 
     const init = await this.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "mcp-host", version: "1.0.0" },
-    }, 30000);
+      clientInfo: { name: "mcp-host", version: "2.0.0" },
+    }, 60000);
     this.notify("notifications/initialized", {});
     this.startedAt = Date.now();
     log(`${this.name} initialized: ${JSON.stringify(init && init.serverInfo ? init.serverInfo : init).slice(0, 200)}`);
     try {
-      const list = await this.request("tools/list", {}, 30000);
+      const list = await this.request("tools/list", {}, 60000);
       this.tools = (list && list.tools) || [];
+      this.note(`tools: ${this.tools.length}`);
     } catch (e) {
       log(`${this.name} tools/list failed: ${e.message}`);
+      this.note("tools/list failed: " + e.message);
     }
     return { ok: true, serverInfo: init && init.serverInfo, tools: (this.tools || []).length };
   }
@@ -93,6 +128,12 @@ class StdioServer {
     return { ok: true };
   }
 
+  async restart() {
+    this.stop();
+    await new Promise((r) => setTimeout(r, 500));
+    return this.start();
+  }
+
   onData(buf) {
     this.buf += buf.toString("utf8");
     let idx;
@@ -101,14 +142,14 @@ class StdioServer {
       this.buf = this.buf.slice(idx + 1);
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch (_) { log(`${this.name} non-json: ${line.slice(0, 200)}`); continue; }
+      try { msg = JSON.parse(line); } catch (_) { this.note("non-json: " + line.slice(0, 300)); continue; }
       if (msg.id !== undefined && this.pending.has(msg.id)) {
         const p = this.pending.get(msg.id);
         this.pending.delete(msg.id);
         if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
         else p.resolve(msg.result);
       } else {
-        log(`${this.name} notification: ${line.slice(0, 200)}`);
+        this.note("notification: " + line.slice(0, 300));
       }
     }
   }
@@ -168,47 +209,47 @@ const server = http.createServer(async (req, res) => {
   if (TOKEN && auth !== "Bearer " + TOKEN) return json(res, 401, { error: "bad token" });
 
   try {
+    if (req.method === "GET" && parts[0] === "health") {
+      return json(res, 200, {
+        ok: true,
+        servers: [...servers.values()].map((s) => ({ name: s.name, status: s.status() })),
+        uptime_s: Math.round(process.uptime()),
+      });
+    }
     if (req.method === "GET" && parts[0] === "servers" && parts.length === 1) {
       return json(res, 200, [...servers.values()].map((s) => ({
         name: s.name, status: s.status(), tools: s.tools ? s.tools.length : 0,
-        pid: s.child ? s.child.pid : null, started_at: s.startedAt,
+        pid: s.child ? s.child.pid : null, started_at: s.startedAt, last_exit: s.lastExit,
       })));
     }
-    if (parts[0] === "servers" && parts[2] === "start" && req.method === "POST") {
-      const s = servers.get(parts[1]);
-      if (!s) return json(res, 404, { error: "no such server" });
-      return json(res, 200, await s.start());
-    }
-    if (parts[0] === "servers" && parts[2] === "stop" && req.method === "POST") {
-      const s = servers.get(parts[1]);
-      if (!s) return json(res, 404, { error: "no such server" });
-      return json(res, 200, s.stop());
-    }
-    if (req.method === "GET" && parts[0] === "servers" && parts[2] === "tools") {
-      const s = servers.get(parts[1]);
-      if (!s) return json(res, 404, { error: "no such server" });
+    const s = parts[0] === "servers" && parts[1] ? servers.get(parts[1]) : null;
+    if (parts[0] === "servers" && parts[1] && !s) return json(res, 404, { error: "no such server" });
+
+    if (s && req.method === "POST" && parts[2] === "start") return json(res, 200, await s.start());
+    if (s && req.method === "POST" && parts[2] === "stop") return json(res, 200, s.stop());
+    if (s && req.method === "POST" && parts[2] === "restart") return json(res, 200, await s.restart());
+    if (s && req.method === "GET" && parts[2] === "tools") {
       if (s.status() !== "running") return json(res, 409, { error: "not running" });
-      if (!s.tools) s.tools = ((await s.request("tools/list", {}, 30000)) || {}).tools || [];
+      if (!s.tools) s.tools = ((await s.request("tools/list", {}, 60000)) || {}).tools || [];
       return json(res, 200, s.tools);
     }
-    if (req.method === "POST" && parts[0] === "servers" && parts[2] === "call") {
-      const s = servers.get(parts[1]);
-      if (!s) return json(res, 404, { error: "no such server" });
+    if (s && req.method === "GET" && parts[2] === "logs") {
+      const tail = Math.min(Number(url.searchParams.get("tail") || 100), LOG_RING);
+      return json(res, 200, { name: s.name, lines: s.ring.slice(-tail) });
+    }
+    if (s && req.method === "POST" && parts[2] === "call") {
       if (s.status() !== "running") return json(res, 409, { error: "not running" });
       const body = await readBody(req);
       if (!body.name) return json(res, 400, { error: "name required" });
       return json(res, 200, await s.callTool(body.name, body.arguments || {}, body.timeout_ms));
     }
-    if (req.method === "POST" && parts[0] === "rpc") {
-      const s = servers.get(parts[1]);
-      if (!s) return json(res, 404, { error: "no such server" });
-      if (s.status() !== "running") return json(res, 409, { error: "not running" });
+    if (req.method === "POST" && parts[0] === "rpc" && parts[1]) {
+      const rs = servers.get(parts[1]);
+      if (!rs) return json(res, 404, { error: "no such server" });
+      if (rs.status() !== "running") return json(res, 409, { error: "not running" });
       const body = await readBody(req);
-      const result = await s.request(body.method, body.params, body.timeout_ms);
+      const result = await rs.request(body.method, body.params, body.timeout_ms);
       return json(res, 200, result);
-    }
-    if (req.method === "GET" && parts[0] === "health") {
-      return json(res, 200, { ok: true, servers: servers.size, uptime_s: Math.round(process.uptime()) });
     }
     return json(res, 404, { error: "no route", path: url.pathname });
   } catch (e) {
@@ -216,6 +257,21 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "127.0.0.1", () => log(`mcp-host listening on 127.0.0.1:${PORT}, ${servers.size} server(s) configured`));
+server.listen(PORT, HOST, () => {
+  log(`mcp-host v2 listening on ${HOST}:${PORT}, ${servers.size} server(s) configured, auth ${TOKEN ? "on" : "off"}`);
+  for (const s of servers.values()) {
+    if (s.def.autostart) {
+      s.start().then((r) => log(`autostart ${s.name}: ${JSON.stringify(r)}`))
+        .catch((e) => log(`autostart ${s.name} failed: ${e.message}`));
+    }
+  }
+});
 
-process.on("SIGTERM", () => { for (const s of servers.values()) s.stop(); process.exit(0); });
+function shutdown(sig) {
+  log(`shutting down on ${sig}`);
+  for (const s of servers.values()) s.stop();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
