@@ -233,6 +233,52 @@ jobs:
           Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"winget import -i '$list' --accept-package-agreements --accept-source-agreements *> C:\winget-restore.log" -WindowStyle Hidden
           Write-Host "winget import started"
 
+      - name: Jan, a local model, answering on 1337
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          JAN_API_KEY: ${{ secrets.JAN_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $target = $null
+          $listed = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($p -and $p -match '\\Users\\desk($|\.)') { $p }
+          }
+          if ($listed) { $target = @($listed)[0] }
+          if (-not $target) { $c = Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'desk' -or $_.Name -like 'desk.*' }; if ($c) { $target = @($c)[0].FullName } }
+          if (-not $target) { $target = 'C:\Users\desk' }
+          Write-Host "profile=$target"
+          $key = $env:JAN_API_KEY
+          if (-not $key) { $key = 'jan-local-only' }
+          $script = Join-Path $target 'jan-setup.ps1'
+          try {
+            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/bebo20000009-ai/cloud-mac-and-pc/refs/heads/main/tools/jan-setup.ps1' -OutFile $script -UseBasicParsing
+            Write-Host 'jan-setup.ps1 downloaded'
+          } catch { Write-Host "could not fetch jan-setup.ps1: $($_.Exception.Message)" }
+          if (-not (Test-Path $script)) { Write-Host 'no setup script; skipping'; exit 0 }
+          if ($env:RDP_PASSWORD) {
+            schtasks /create /tn JanSetup /tr "powershell -NoProfile -ExecutionPolicy Bypass -File `"$script`" -ApiKey $key" /sc once /st 23:59 /ru desk /rp $env:RDP_PASSWORD /rl HIGHEST /it /f 2>&1 | Write-Host
+            schtasks /run /tn JanSetup 2>&1 | Write-Host
+          } else {
+            Write-Host 'no RDP_PASSWORD: running as the runner user instead'
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $script -ApiKey $key
+          }
+          $h = @{ Authorization = "Bearer $key" }
+          $up = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 5
+            try { $m = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/models' -Headers $h -TimeoutSec 5; Write-Host ("jan api up after " + (($i+1)*5) + ' s'); Write-Host ($m | ConvertTo-Json -Depth 6 -Compress); $up = $true; break } catch { }
+          }
+          if (-not $up) { Write-Host 'jan api did not answer on 1337' }
+          if ($up) {
+            $body = @{ model = 'qwen3-1.7b'; messages = @(@{ role = 'user'; content = 'In one short sentence, what is the capital of Egypt?' }); max_tokens = 120; temperature = 0.3; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 8
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:1337/v1/chat/completions' -Method Post -Headers $h -Body $body -ContentType 'application/json' -TimeoutSec 600; $sw.Stop(); Write-Host ("reply in " + [math]::Round($sw.Elapsed.TotalSeconds,1) + ' s: ' + $r.choices[0].message.content); Write-Host ('usage ' + ($r.usage | ConvertTo-Json -Compress)) } catch { Write-Host ("completion failed: " + $_.Exception.Message) }
+          }
+          if (Test-Path (Join-Path $target 'jan-setup.log')) { Write-Host '--- jan-setup.log ---'; Get-Content (Join-Path $target 'jan-setup.log') -Tail 40 | Write-Host }
+
       - name: Nemotron runner
         continue-on-error: true
         shell: pwsh
