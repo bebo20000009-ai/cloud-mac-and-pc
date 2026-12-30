@@ -150,6 +150,19 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Service TermService | Format-List Name, Status
 
+      - name: Prove the desk password works
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:RDP_PASSWORD) { throw "The RDP_PASSWORD repository secret is not set." }
+          "::add-mask::$env:RDP_PASSWORD"
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential('desk', $secure)
+          $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -Credential $cred -Wait -PassThru -ErrorAction Stop
+          Write-Host "DESK_LOGON_OK=true exit=$($p.ExitCode)"
+
       - name: Finish the first logon before anyone connects
         continue-on-error: true
         shell: pwsh
