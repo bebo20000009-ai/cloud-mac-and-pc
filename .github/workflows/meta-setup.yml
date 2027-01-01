@@ -1,0 +1,107 @@
+name: meta-setup
+
+# Drives his own Windows machine for the Facebook / Meta app work, one plan at a time.
+# Nothing here is public: screenshots and the browser profile go to the private desk-work
+# repo, never to this repository's artifacts.
+#
+# Inputs:
+#   plan    JSON steps for runner/cdp-job.mjs: {"url":..., "steps":[{"op":"goto"...},...]}
+#   label   a short name for this run's folder in desk-work
+#
+# The browser profile is restored from desk-work before Chrome starts and saved back
+# afterwards, so a sign-in on this machine survives the next session.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON: {"url":...,"steps":[{"op":"goto"},{"op":"screenshot","name":"01"},...]}'
+        required: true
+        type: string
+      label:
+        description: 'folder name for this run in desk-work'
+        required: false
+        default: 'meta'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  drive:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+      OUT_DIR: out
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Get the private work repo
+        shell: pwsh
+        run: |
+          $work = "$env:RUNNER_TEMP\desk-work"
+          if (-not $env:WORK_TOKEN) { throw "WORK_TOKEN is not set on this repo" }
+          git clone --quiet "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git" $work
+          "WORK_REPO=$work" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Restore his browser profile
+        shell: pwsh
+        run: |
+          $zip = "$env:WORK_REPO\machine\chrome-profile.zip"
+          $dest = "$env:RUNNER_TEMP\profile"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          if (Test-Path $zip) {
+            Expand-Archive -Path $zip -DestinationPath $dest -Force
+            Write-Host "profile restored from desk-work ($((Get-Item $zip).Length) bytes)"
+          } else {
+            Write-Host "no saved profile yet: this session starts signed out"
+          }
+          "CHROME_PROFILE=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Write the plan
+        shell: pwsh
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          $p = "$env:RUNNER_TEMP\plan.json"
+          [IO.File]::WriteAllText($p, $env:PLAN, (New-Object Text.UTF8Encoding($false)))
+          "PLAN_FILE=$p" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Drive the browser
+        shell: pwsh
+        run: node runner/cdp-job.mjs --job-file $env:PLAN_FILE
+
+      - name: Save the profile and the pictures to the private repo
+        if: always()
+        shell: pwsh
+        env:
+          LABEL: ${{ inputs.label }}
+        run: |
+          $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmss')
+          $dir = "$env:WORK_REPO\runs\$env:LABEL-$stamp"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if (Test-Path "out") { Copy-Item -Recurse -Force "out\*" $dir }
+          $machine = "$env:WORK_REPO\machine"
+          New-Item -ItemType Directory -Force -Path $machine | Out-Null
+          if (Test-Path $env:CHROME_PROFILE) {
+            $zip = "$machine\chrome-profile.zip"
+            if (Test-Path $zip) { Remove-Item $zip -Force }
+            Compress-Archive -Path "$env:CHROME_PROFILE\*" -DestinationPath $zip -Force
+            Write-Host "profile saved back: $((Get-Item $zip).Length) bytes"
+          }
+          Set-Location $env:WORK_REPO
+          git config user.name "kitt-lane"
+          git config user.email "bebo20000009@gmail.com"
+          git add -A
+          git commit -q -m "run $env:LABEL $stamp" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            git -c http.extraheader="AUTHORIZATION: basic $( [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:WORK_TOKEN")) )" push -q origin HEAD:main
+            Write-Host "pushed to desk-work: runs/$env:LABEL-$stamp"
+          } else {
+            Write-Host "nothing to commit"
+          }
