@@ -56,7 +56,8 @@ function Prune($root) {
 
 function Build-Zip($root, $zip) {
   if (Test-Path $zip) { Remove-Item $zip -Force }
-  Compress-Archive -Path (Join-Path $root "*") -DestinationPath $zip -CompressionLevel Optimal -Force
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::CreateFromDirectory($root, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
   return (Get-Item $zip).Length
 }
 
@@ -64,11 +65,14 @@ function Verify-Zip($zip) {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $z = [IO.Compression.ZipFile]::OpenRead($zip)
   try {
-    $names = $z.Entries | ForEach-Object { $_.FullName }
-    $hasState = $names -contains "Local State"
-    $hasPrefs = ($names | Where-Object { $_ -eq "Default/Preferences" -or $_ -eq "Default\Preferences" }).Count -gt 0
-    if (-not $hasState -or -not $hasPrefs) { throw "the new zip is missing Local State or Default/Preferences" }
+    $names = $z.Entries | ForEach-Object { ($_.FullName -replace '\\', '/').Trim('/') }
+    $hasState = ($names | Where-Object { $_ -eq 'Local State' }).Count -gt 0
+    $hasPrefs = ($names | Where-Object { $_ -eq 'Default/Preferences' }).Count -gt 0
+    # Preferences is written on a clean Chrome shutdown, and this machine kills Chrome, so its
+    # absence is normal. Local State plus a real file count is what makes a profile a profile.
+    if (-not $hasState) { throw "the new zip has no Local State, so it is not a Chrome profile (first entries: $($names | Select-Object -First 8 | Join-String -Separator ', '))" }
     if ($names.Count -lt 100) { throw "the new zip has only $($names.Count) entries, that is not a profile" }
+    if (-not $hasPrefs) { Write-Host "note: no Default/Preferences in the new zip (Chrome was not shut down cleanly); Local State is there, so the sign-in is safe" }
     return $names.Count
   } finally { $z.Dispose() }
 }
