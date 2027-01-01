@@ -170,6 +170,7 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode restore
 
       - name: Save the profile every five minutes
+        if: false
         continue-on-error: true
         shell: pwsh
         env:
@@ -298,20 +299,33 @@ jobs:
           CHAIN: ${{ inputs.chain }}
           IMAGE: ${{ inputs.image }}
         run: |
+          # A cancelled run gets no shutdown step at all, so the profile is saved from inside
+          # this loop, in the foreground, every five minutes. A cancel can then cost at most
+          # five minutes of browsing, and every save is in this log where it can be read.
           $total = [int]$env:SESSION_MINUTES
           $lead = 15
-          $handover = $total - $lead
-          if ($handover -lt 1) { $handover = $total }
-          Write-Host "Session open for $total minutes. Cancel the run to end it early."
-          Start-Sleep -Seconds ($handover * 60)
-          if ($env:CHAIN -eq "yes" -and $env:WORK_TOKEN) {
-            $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
-            try {
-              Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
-              Write-Host "The next machine is starting now."
-            } catch { Write-Host "Could not queue the next session: $($_.Exception.Message)" }
-          } else { Write-Host "Not chaining." }
-          Start-Sleep -Seconds ($lead * 60)
+          $deadline = (Get-Date).AddMinutes($total)
+          $nextSave = Get-Date
+          $chained = $false
+          Write-Host "Session open until $($deadline.ToString('HH:mm:ss')). Cancel the run to end it early; the profile is saved every five minutes from here."
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 30
+            if ((Get-Date) -ge $nextSave -and (Test-Path tools/profile-sync.ps1)) {
+              Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] saving the profile"
+              pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode save
+              $nextSave = (Get-Date).AddMinutes(5)
+            }
+            if (-not $chained -and ($deadline - (Get-Date)).TotalMinutes -le $lead) {
+              $chained = $true
+              if ($env:CHAIN -eq "yes" -and $env:WORK_TOKEN) {
+                $body = @{ ref = "main"; inputs = @{ minutes = "$total"; image = "$env:IMAGE"; chain = "yes" } } | ConvertTo-Json
+                try {
+                  Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/bebo20000009-ai/cloud-mac-and-pc/actions/workflows/win.yml/dispatches" -Headers @{ Authorization = "Bearer $env:WORK_TOKEN"; Accept = "application/vnd.github+json" } -Body $body -ContentType "application/json"
+                  Write-Host "The next machine is starting now."
+                } catch { Write-Host "Could not queue the next session: $($_.Exception.Message)" }
+              } else { Write-Host "Not chaining." }
+            }
+          }
           Write-Host "Session time is up."
 
       - name: Save the profile on shutdown
