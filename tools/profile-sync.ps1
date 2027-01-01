@@ -81,7 +81,7 @@ function Save-Profile {
 
   $freed = Prune $Profile
   $size = Build-Zip $Profile $new
-  Write-Host "profile zipped: $([math]::Round($size/1MB,1)) MB (pruned $freed MB of cache)"
+  Write-Host "profile zipped: $([math]::Round($size/1MB,1)) MB / $size bytes (pruned $freed MB of cache)"
 
   if ($size -gt ($CapMb * 1MB)) {
     Write-Host "over the $CapMb MB cap; pruning again and retrying once"
@@ -92,7 +92,7 @@ function Save-Profile {
   }
 
   $entries = Verify-Zip $new
-  Write-Host "new zip verified: $entries entries, $([math]::Round($size/1MB,1)) MB"
+  Write-Host "new zip verified: $entries entries, $([math]::Round($size/1MB,1)) MB / $size bytes"
 
   # only now is the good copy touched, and it becomes the previous generation
   if (Test-Path $Current) { Copy-Item $Current $Previous -Force }
@@ -107,7 +107,7 @@ function Save-Profile {
   if ($LASTEXITCODE -ne 0) { Write-Host "nothing changed to save"; return }
   git -C $WorkRepo push --quiet origin HEAD:main
   if ($LASTEXITCODE -ne 0) { throw "the push failed; the previous copy in the repo is untouched" }
-  Write-Host "saved to desk-work: machine/chrome-profile.zip ($([math]::Round($size/1MB,1)) MB), previous kept as chrome-profile.prev.zip"
+  Write-Host "saved to desk-work: machine/chrome-profile.zip ($([math]::Round($size/1MB,1)) MB / $size bytes), previous kept as chrome-profile.prev.zip"
 }
 
 function Restore-Profile {
@@ -117,7 +117,8 @@ function Restore-Profile {
   New-Item -ItemType Directory -Force -Path $Profile | Out-Null
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::ExtractToDirectory($Current, $Profile)
-  Write-Host "profile restored from desk-work ($([math]::Round((Get-Item $Current).Length/1MB,1)) MB)"
+  $bytes = (Get-Item $Current).Length
+  Write-Host "profile restored from desk-work ($([math]::Round($bytes/1MB,1)) MB / $bytes bytes)"
 }
 
 switch ($Mode) {
