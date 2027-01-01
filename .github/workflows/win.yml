@@ -176,8 +176,12 @@ jobs:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
           if (-not (Test-Path tools/profile-sync.ps1)) { Write-Host "the session scripts are not on this machine; no periodic save"; exit 0 }
-          Start-Process pwsh -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','tools/profile-sync.ps1','-Mode','loop' -WindowStyle Hidden
-          Write-Host "the profile saver is running in the background"
+          # keep the saver's own words: a silent background process is how a save fails unnoticed
+          $log = 'C:\Users\desk\profile-loop.log'
+          Start-Process pwsh -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','tools/profile-sync.ps1','-Mode','loop' -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          Start-Sleep -Seconds 3
+          Write-Host "the profile saver is running in the background, writing $log"
+          if (Test-Path $log) { Get-Content $log -Tail 10 | ForEach-Object { Write-Host "  $($_)" } }
 
       - name: Free up the machine's name
         shell: pwsh
@@ -318,4 +322,9 @@ jobs:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
           if (-not (Test-Path tools/profile-sync.ps1)) { Write-Host "the session scripts are not on this machine; nothing to save"; exit 0 }
+          if (Test-Path 'C:\Users\desk\profile-loop.log') {
+            Write-Host "what the five-minute saver did:"
+            Get-Content 'C:\Users\desk\profile-loop.log' -Tail 40 | ForEach-Object { Write-Host "  $_" }
+            if (Test-Path 'C:\Users\desk\profile-loop.log.err') { Get-Content 'C:\Users\desk\profile-loop.log.err' -Tail 20 | ForEach-Object { Write-Host "  ERR $_" } }
+          }
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode save
