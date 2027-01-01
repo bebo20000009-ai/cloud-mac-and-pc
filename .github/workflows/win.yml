@@ -157,6 +157,23 @@ jobs:
             Write-Host "no desk profile yet"
           }
 
+      - name: Restore his Chrome profile
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode restore
+
+      - name: Save the profile every five minutes
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          Start-Process pwsh -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','tools/profile-sync.ps1','-Mode','loop' -WindowStyle Hidden
+          Write-Host "the profile saver is running in the background"
+
       - name: Free up the machine's name
         shell: pwsh
         env:
@@ -287,3 +304,12 @@ jobs:
           } else { Write-Host "Not chaining." }
           Start-Sleep -Seconds ($lead * 60)
           Write-Host "Session time is up."
+
+      - name: Save the profile on shutdown
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode save
