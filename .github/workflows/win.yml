@@ -48,6 +48,9 @@ jobs:
           }
           "SESSION_MINUTES=$m" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Get the session scripts
+        uses: actions/checkout@v4
+
       - name: What this machine is
         shell: pwsh
         run: |
@@ -163,6 +166,7 @@ jobs:
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          if (-not (Test-Path tools/profile-sync.ps1)) { Write-Host "the session scripts are not on this machine; nothing to restore"; exit 0 }
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode restore
 
       - name: Save the profile every five minutes
@@ -171,6 +175,7 @@ jobs:
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          if (-not (Test-Path tools/profile-sync.ps1)) { Write-Host "the session scripts are not on this machine; no periodic save"; exit 0 }
           Start-Process pwsh -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','tools/profile-sync.ps1','-Mode','loop' -WindowStyle Hidden
           Write-Host "the profile saver is running in the background"
 
@@ -312,4 +317,5 @@ jobs:
         env:
           WORK_TOKEN: ${{ secrets.WORK_TOKEN }}
         run: |
+          if (-not (Test-Path tools/profile-sync.ps1)) { Write-Host "the session scripts are not on this machine; nothing to save"; exit 0 }
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools/profile-sync.ps1 -Mode save
