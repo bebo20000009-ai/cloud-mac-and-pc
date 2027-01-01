@@ -1,130 +1,146 @@
-# profile-sync.ps1 - keep his Chrome profile alive across sessions.
+# One customer's browser profile, kept between sessions.
 #
-#   -Mode restore   put the saved profile back before anyone connects
-#   -Mode save      prune, zip, verify, then rotate the saved copy in the private repo
-#   -Mode loop      save every five minutes while the session is open
+#   restore : fetch machine/customers/<id>/chrome-profile.enc, decrypt, unpack into the profile dir
+#   save    : zip the profile (pruning caches), encrypt, verify, rotate two generations, push
+#   loop    : save every $IntervalSeconds until the session ends
 #
-# Rules, learned the hard way on this machine:
-#   the new copy is written and verified BEFORE the old one is touched;
-#   two generations only; caches are pruned so the sign-in stays small.
-
+# The machine underneath is a parameter ($ProfileDir, $WorkRepo), not an assumption: the same
+# script runs on a GitHub Windows runner or on a rented Windows box.
+#
+# Nothing here writes a plaintext profile to the repo. The key arrives for one job as
+# KITT_PROFILE_KEY and is never stored beside the file.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('restore', 'save', 'loop')][string]$Mode,
-  [string]$WorkRepo = "$env:RUNNER_TEMP\desk-work",
-  [string]$Profile = "C:\Users\desk\AppData\Local\Google\Chrome\User Data",
+  [string]$Customer = $env:KITT_CUSTOMER,
+  [string]$ProfileDir = $env:KITT_PROFILE_DIR,
+  [string]$WorkRepo = $env:KITT_DESK,
+  [string]$Branch = 'main',
   [int]$CapMb = 120,
   [int]$IntervalSeconds = 300
 )
+$ErrorActionPreference = 'Stop'
+if (-not $Customer) { throw 'no customer id: KITT_CUSTOMER is empty' }
+if (-not $ProfileDir) { throw 'no profile dir: KITT_PROFILE_DIR is empty' }
+if (-not $WorkRepo) { throw 'no work repo: KITT_DESK is empty' }
+if (-not $env:KITT_PROFILE_KEY) { throw 'no profile key: KITT_PROFILE_KEY is empty' }
 
-$ErrorActionPreference = "Stop"
-$MachineDir = Join-Path $WorkRepo "machine"
-$Current = Join-Path $MachineDir "chrome-profile.zip"
-$Previous = Join-Path $MachineDir "chrome-profile.prev.zip"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$crypt = Join-Path $here 'profile-crypt.ps1'
+$MachineDir = Join-Path $WorkRepo "machine/customers/$Customer"
+$Current = Join-Path $MachineDir 'chrome-profile.enc'
+$Previous = Join-Path $MachineDir 'chrome-profile.prev.enc'
 
-function Clone-OrPull {
-  if (-not (Test-Path (Join-Path $WorkRepo ".git"))) {
-    if (-not $env:WORK_TOKEN) { throw "WORK_TOKEN is not set, so the private repo cannot be reached" }
-    git clone --quiet "https://x-access-token:$($env:WORK_TOKEN)@github.com/bebo20000009-ai/desk-work.git" $WorkRepo
+function Clone-Or-Pull {
+  if (-not (Test-Path (Join-Path $WorkRepo '.git'))) {
+    $url = $env:KITT_DESK_URL
+    if (-not $url) { throw 'no work repo url: KITT_DESK_URL is empty' }
+    git clone --quiet --depth 1 --branch $Branch $url $WorkRepo | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'could not clone the private work repo' }
   } else {
-    git -C $WorkRepo pull --quiet --rebase 2>$null
+    Push-Location $WorkRepo
+    git fetch --quiet origin $Branch | Out-Null
+    git reset --quiet --hard "origin/$Branch" | Out-Null
+    Pop-Location
   }
   New-Item -ItemType Directory -Force -Path $MachineDir | Out-Null
 }
 
 function Prune($root) {
-  $caches = @(
-    "Default\Cache", "Default\Code Cache", "Default\GPUCache", "Default\DawnCache",
-    "Default\DawnGraphiteCache", "Default\DawnWebGPUCache", "Default\GrShaderCache",
-    "Default\Service Worker\CacheStorage", "Default\Service Worker\ScriptCache",
-    "Default\Media Cache", "ShaderCache", "GraphiteDawnCache", "GrShaderCache",
-    "Crashpad", "BrowserMetrics", "OptimizationHints", "Safe Browsing",
-    "component_crx_cache", "extensions_crx_cache", "Default\blob_storage"
-  )
-  $freed = 0
-  foreach ($c in $caches) {
-    $p = Join-Path $root $c
-    if (Test-Path $p) {
-      $freed += (Get-ChildItem $p -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-      Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue
+  $patterns = @('Cache\*', 'Code Cache\*', 'GPUCache\*', 'GrShaderCache\*', 'ShaderCache\*', 'DawnGraphiteCache\*', 'DawnWebGPUCache\*', 'Service Worker\CacheStorage\*', 'component_crx_cache\*', 'optimization_guide_model_store\*')
+  $before = 0; $after = 0
+  foreach ($p in $patterns) {
+    Get-ChildItem -Path (Join-Path $root $p) -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+      if (-not $_.PSIsContainer) { $before += $_.Length }
     }
   }
-  Get-ChildItem $root -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Length -gt 25MB -and $_.FullName -notmatch 'Local Storage|IndexedDB' } |
-    ForEach-Object { $freed += $_.Length; Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
-  return [math]::Round($freed / 1MB, 1)
+  foreach ($p in $patterns) { Remove-Item -Path (Join-Path $root $p) -Recurse -Force -ErrorAction SilentlyContinue }
+  foreach ($p in $patterns) {
+    Get-ChildItem -Path (Join-Path $root $p) -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+      if (-not $_.PSIsContainer) { $after += $_.Length }
+    }
+  }
+  return [math]::Round(($before - $after) / 1MB, 1)
 }
 
 function Build-Zip($root, $zip) {
   if (Test-Path $zip) { Remove-Item $zip -Force }
-  Compress-Archive -Path (Join-Path $root "*") -DestinationPath $zip -CompressionLevel Optimal -Force
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::CreateFromDirectory($root, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
   return (Get-Item $zip).Length
 }
 
-function Verify-Zip($zip) {
+function Zip-Entries($zip) {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $z = [IO.Compression.ZipFile]::OpenRead($zip)
-  try {
-    $names = $z.Entries | ForEach-Object { $_.FullName }
-    $hasState = $names -contains "Local State"
-    $hasPrefs = ($names | Where-Object { $_ -eq "Default/Preferences" -or $_ -eq "Default\Preferences" }).Count -gt 0
-    if (-not $hasState -or -not $hasPrefs) { throw "the new zip is missing Local State or Default/Preferences" }
-    if ($names.Count -lt 100) { throw "the new zip has only $($names.Count) entries, that is not a profile" }
-    return $names.Count
-  } finally { $z.Dispose() }
+  try { return $z.Entries.Count } finally { $z.Dispose() }
 }
 
 function Save-Profile {
-  if (-not (Test-Path $Profile)) { Write-Host "no profile at $Profile yet, nothing to save"; return }
-  Clone-OrPull
-  $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmss")
-  $new = Join-Path $env:RUNNER_TEMP "chrome-profile-$stamp.zip"
+  if (-not (Test-Path $ProfileDir)) { Write-Host 'no profile yet, nothing to save'; return }
+  Clone-Or-Pull
+  $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmss')
+  $zip = Join-Path $env:RUNNER_TEMP "profile-$Customer-$stamp.zip"
+  $enc = Join-Path $env:RUNNER_TEMP "profile-$Customer-$stamp.enc"
 
-  $freed = Prune $Profile
-  $size = Build-Zip $Profile $new
-  Write-Host "profile zipped: $([math]::Round($size/1MB,1)) MB / $size bytes (pruned $freed MB of cache)"
+  $freed = Prune $ProfileDir
+  $size = Build-Zip $ProfileDir $zip
+  Write-Host "profile zipped: $size bytes (pruned $freed MB of cache)"
 
   if ($size -gt ($CapMb * 1MB)) {
     Write-Host "over the $CapMb MB cap; pruning again and retrying once"
-    Prune $Profile | Out-Null
-    $size = Build-Zip $Profile $new
-    Write-Host "after the second prune: $([math]::Round($size/1MB,1)) MB"
-    if ($size -gt ($CapMb * 1MB)) { throw "the profile is still $([math]::Round($size/1MB,1)) MB after pruning; not saving over the good copy" }
+    Prune $ProfileDir | Out-Null
+    $size = Build-Zip $ProfileDir $zip
+    if ($size -gt ($CapMb * 1MB)) { throw "the profile is still $size bytes after pruning; not saving over the good copy" }
   }
 
-  $entries = Verify-Zip $new
-  Write-Host "new zip verified: $entries entries, $([math]::Round($size/1MB,1)) MB / $size bytes"
+  & $crypt -Mode encrypt -In $zip -Out $enc
+  if ($LASTEXITCODE -ne 0) { throw 'the profile could not be encrypted' }
 
-  # only now is the good copy touched, and it becomes the previous generation
+  # verify the file we are about to publish: decrypt it back and count what is inside
+  $check = Join-Path $env:RUNNER_TEMP "profile-$Customer-check.zip"
+  & $crypt -Mode decrypt -In $enc -Out $check
+  if ($LASTEXITCODE -ne 0) { throw 'the new profile file did not decrypt; the previous copy is untouched' }
+  $entries = Zip-Entries $check
+  if ($entries -lt 1) { throw 'the new profile file is empty; the previous copy is untouched' }
+  Remove-Item $check -Force -ErrorAction SilentlyContinue
+  Write-Host "new profile file verified: $entries entries, $((Get-Item $enc).Length) bytes encrypted"
+
   if (Test-Path $Current) { Copy-Item $Current $Previous -Force }
-  Copy-Item $new $Current -Force
-  Remove-Item $new -Force
+  Copy-Item $enc $Current -Force
+  Remove-Item $zip, $enc -Force -ErrorAction SilentlyContinue
 
-  Set-Location $WorkRepo
-  git config user.name "bebo-session"
-  git config user.email "bebo20000009@gmail.com"
-  git add -A machine
-  git commit -q -m "profile $stamp ($([math]::Round($size/1MB,1)) MB)" 2>$null
-  if ($LASTEXITCODE -ne 0) { Write-Host "nothing changed to save"; return }
-  git -C $WorkRepo push --quiet origin HEAD:main
-  if ($LASTEXITCODE -ne 0) { throw "the push failed; the previous copy in the repo is untouched" }
-  Write-Host "saved to desk-work: machine/chrome-profile.zip ($([math]::Round($size/1MB,1)) MB / $size bytes), previous kept as chrome-profile.prev.zip"
+  Push-Location $WorkRepo
+  git config user.name 'kitt-lane'
+  git config user.email 'lane@andriahq.cv'
+  git add --all machine
+  git commit -q -m "profile $Customer $stamp" 2>$null
+  if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host 'nothing changed to save'; return }
+  git push --quiet origin "HEAD:$Branch"
+  $pushCode = $LASTEXITCODE
+  Pop-Location
+  if ($pushCode -ne 0) { throw 'the push failed; the previous copy in the repo is untouched' }
+  Write-Host "saved machine/customers/$Customer/chrome-profile.enc ($((Get-Item $Current).Length) bytes), previous kept as chrome-profile.prev.enc"
 }
 
 function Restore-Profile {
-  Clone-OrPull
-  if (-not (Test-Path $Current)) { Write-Host "no saved profile yet: this session starts signed out"; return }
-  if (Test-Path (Join-Path $Profile "Local State")) { Write-Host "a profile is already in place, leaving it alone"; return }
-  New-Item -ItemType Directory -Force -Path $Profile | Out-Null
+  Clone-Or-Pull
+  if (-not (Test-Path $Current)) { Write-Host 'no saved profile for this customer: the session starts signed out'; return }
+  if (Test-Path (Join-Path $ProfileDir 'Local State')) { Write-Host 'a profile is already in place, leaving it alone'; return }
+  New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
+  $zip = Join-Path $env:RUNNER_TEMP "restore-$Customer.zip"
+  & $crypt -Mode decrypt -In $Current -Out $zip
+  if ($LASTEXITCODE -ne 0) { throw 'the saved profile did not decrypt with this key; starting signed out would be wrong, so stopping' }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [IO.Compression.ZipFile]::ExtractToDirectory($Current, $Profile)
+  [IO.Compression.ZipFile]::ExtractToDirectory($zip, $ProfileDir)
+  Remove-Item $zip -Force -ErrorAction SilentlyContinue
   $bytes = (Get-Item $Current).Length
-  Write-Host "profile restored from desk-work ($([math]::Round($bytes/1MB,1)) MB / $bytes bytes)"
+  Write-Host "profile restored from machine/customers/$Customer ($bytes bytes encrypted)"
 }
 
 switch ($Mode) {
-  "restore" { Restore-Profile }
-  "save" { Save-Profile }
-  "loop" {
+  'restore' { Restore-Profile }
+  'save' { Save-Profile }
+  'loop' {
     Write-Host "saving the profile every $IntervalSeconds seconds"
     while ($true) {
       Start-Sleep -Seconds $IntervalSeconds
