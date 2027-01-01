@@ -10,7 +10,9 @@ jobs:
       - name: make a test profile and a key
         shell: pwsh
         run: |
-          $key = [Convert]::ToBase64String((New-Object byte[] 32 | ForEach-Object { [byte](Get-Random -Max 256) }))
+          $raw = New-Object byte[] 32
+          [Security.Cryptography.RandomNumberGenerator]::Fill($raw)
+          $key = [Convert]::ToBase64String($raw)
           "KITT_PROFILE_KEY=$key" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $d = Join-Path $env:RUNNER_TEMP "fake-profile/Default"
           New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -50,7 +52,9 @@ jobs:
       - name: wrong key must fail
         shell: pwsh
         run: |
-          $other = [Convert]::ToBase64String((New-Object byte[] 32 | ForEach-Object { [byte](Get-Random -Max 256) }))
+          $raw2 = New-Object byte[] 32
+          [Security.Cryptography.RandomNumberGenerator]::Fill($raw2)
+          $other = [Convert]::ToBase64String($raw2)
           $env:KITT_PROFILE_KEY = $other
           $failed = $false
           try { ./tools/profile-crypt.ps1 -Mode decrypt -In "$env:RUNNER_TEMP/plain.enc" -Out "$env:RUNNER_TEMP/nope.zip" } catch { $failed = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
