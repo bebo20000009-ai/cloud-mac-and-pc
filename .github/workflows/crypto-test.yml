@@ -1,0 +1,58 @@
+name: crypto test
+on:
+  workflow_dispatch:
+jobs:
+  roundtrip:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: make a test profile and a key
+        shell: pwsh
+        run: |
+          $key = [Convert]::ToBase64String((New-Object byte[] 32 | ForEach-Object { [byte](Get-Random -Max 256) }))
+          "KITT_PROFILE_KEY=$key" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $d = Join-Path $env:RUNNER_TEMP "fake-profile/Default"
+          New-Item -ItemType Directory -Force -Path $d | Out-Null
+          Set-Content -Path (Join-Path $d "Cookies") -Value ("cookie-bytes-" * 200)
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP "fake-profile/Local State") -Value '{"profile":{"name":"kitt"}}'
+          Compress-Archive -Path (Join-Path $env:RUNNER_TEMP "fake-profile/*") -DestinationPath (Join-Path $env:RUNNER_TEMP "plain.zip") -Force
+          Write-Host "plain zip: $((Get-Item (Join-Path $env:RUNNER_TEMP 'plain.zip')).Length) bytes"
+          Write-Host "plain sha256: $((Get-FileHash (Join-Path $env:RUNNER_TEMP 'plain.zip') -Algorithm SHA256).Hash)"
+      - name: encrypt
+        shell: pwsh
+        run: ./tools/profile-crypt.ps1 -Mode encrypt -In "$env:RUNNER_TEMP/plain.zip" -Out "$env:RUNNER_TEMP/plain.enc"
+      - name: check the file is really encrypted
+        shell: pwsh
+        run: |
+          $enc = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP/plain.enc")
+          $head = [Text.Encoding]::ASCII.GetString($enc[0..2])
+          $needle = [Text.Encoding]::ASCII.GetBytes("cookie-bytes-")
+          $found = $false
+          for ($i = 0; $i -le $enc.Length - $needle.Length; $i++) {
+            $hit = $true
+            for ($j = 0; $j -lt $needle.Length; $j++) { if ($enc[$i + $j] -ne $needle[$j]) { $hit = $false; break } }
+            if ($hit) { $found = $true; break }
+          }
+          Write-Host "magic: $head, plaintext visible in ciphertext: $found, size: $($enc.Length) bytes"
+          if ($head -ne 'KP1') { throw 'bad magic' }
+          if ($found) { throw 'the profile text is visible in the encrypted file' }
+      - name: decrypt and compare
+        shell: pwsh
+        run: |
+          ./tools/profile-crypt.ps1 -Mode decrypt -In "$env:RUNNER_TEMP/plain.enc" -Out "$env:RUNNER_TEMP/back.zip"
+          $a = (Get-FileHash "$env:RUNNER_TEMP/plain.zip" -Algorithm SHA256).Hash
+          $b = (Get-FileHash "$env:RUNNER_TEMP/back.zip" -Algorithm SHA256).Hash
+          Write-Host "original: $a"
+          Write-Host "restored: $b"
+          if ($a -ne $b) { throw 'the round trip changed the bytes' }
+          Write-Host "ROUND TRIP OK"
+      - name: wrong key must fail
+        shell: pwsh
+        run: |
+          $other = [Convert]::ToBase64String((New-Object byte[] 32 | ForEach-Object { [byte](Get-Random -Max 256) }))
+          $env:KITT_PROFILE_KEY = $other
+          $failed = $false
+          try { ./tools/profile-crypt.ps1 -Mode decrypt -In "$env:RUNNER_TEMP/plain.enc" -Out "$env:RUNNER_TEMP/nope.zip" } catch { $failed = $true; Write-Host "refused as expected: $($_.Exception.Message)" }
+          if (-not $failed) { throw 'a wrong key decrypted the profile' }
+          Write-Host "WRONG KEY REFUSED"
